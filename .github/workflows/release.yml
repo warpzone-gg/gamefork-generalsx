@@ -67,15 +67,21 @@ jobs:
             libdecor-0-dev liburing-dev libvulkan-dev wayland-protocols libfribidi-dev libpng-dev zlib1g-dev
       - uses: actions/checkout@v4
       - name: vcpkg binary cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .state/vcpkg-bincache
-          key: vcpkg-linux-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**') }}
+          key: vcpkg-linux-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**') }}-${{ github.run_id }}
           restore-keys: vcpkg-linux-
       - name: Toolchain
         run: .github/ci/toolchain.sh linux
       - name: Build
         run: scripts/warpzone/build-linux.sh
+      - name: Save the vcpkg binary cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .state/vcpkg-bincache
+          key: vcpkg-linux-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**') }}-${{ github.run_id }}
       - name: Package
         run: scripts/warpzone/package-linux.sh
       - uses: actions/upload-artifact@v4
@@ -98,18 +104,24 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends build-essential git curl ca-certificates zip unzip \
             tar xz-utils pkg-config python3 python3-venv autoconf automake autoconf-archive libtool \
-            nasm mingw-w64 mingw-w64-tools libxml2 libtinfo6
+            nasm mingw-w64 mingw-w64-tools libxml2 libtinfo6 libwine-dev
       - uses: actions/checkout@v4
       - name: vcpkg binary cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .state/vcpkg-bincache
-          key: vcpkg-windows-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'scripts/warpzone/triplets/**', 'scripts/warpzone/clang-cl-x86.cmake') }}
+          key: vcpkg-windows-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'scripts/warpzone/triplets/**', 'scripts/warpzone/clang-cl-x86.cmake') }}-${{ github.run_id }}
           restore-keys: vcpkg-windows-
       - name: Toolchain
         run: .github/ci/toolchain.sh windows
       - name: Build
         run: scripts/warpzone/build-windows.sh
+      - name: Save the vcpkg binary cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .state/vcpkg-bincache
+          key: vcpkg-windows-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'scripts/warpzone/triplets/**', 'scripts/warpzone/clang-cl-x86.cmake') }}-${{ github.run_id }}
       - name: Package
         run: scripts/warpzone/package-windows.sh
       - uses: actions/upload-artifact@v4
@@ -133,10 +145,10 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost
       - uses: actions/checkout@v4
       - name: vcpkg binary cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .state/vcpkg-bincache
-          key: vcpkg-android-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}
+          key: vcpkg-android-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}-${{ github.run_id }}
           restore-keys: vcpkg-android-
       - name: Toolchain
         env:
@@ -145,6 +157,12 @@ jobs:
         run: .github/ci/toolchain.sh android
       - name: Build
         run: scripts/warpzone/build-android.sh
+      - name: Save the vcpkg binary cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .state/vcpkg-bincache
+          key: vcpkg-android-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}-${{ github.run_id }}
       - name: Package
         run: |
           set -euo pipefail
@@ -209,10 +227,10 @@ jobs:
           mkdir -p .state/vcpkg-bincache
           echo "VCPKG_BINARY_SOURCES=clear;files,$PWD/.state/vcpkg-bincache,readwrite" >> "$GITHUB_ENV"
       - name: vcpkg binary cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .state/vcpkg-bincache
-          key: vcpkg-macos-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}
+          key: vcpkg-macos-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}-${{ github.run_id }}
           restore-keys: vcpkg-macos-
       - name: libwarpzone
         run: |
@@ -234,6 +252,12 @@ jobs:
           cmake --preset macos-vulkan -DSAGE_UPDATE_CHECK=OFF -DRTS_BUILD_GENERALS=ON -DRTS_BUILD_ZEROHOUR=ON \
             -DRTS_BUILD_CORE_TOOLS=OFF -DRTS_BUILD_GENERALS_TOOLS=OFF -DRTS_BUILD_ZEROHOUR_TOOLS=OFF
           cmake --build build/macos-vulkan --target z_generals g_generals -j "$(sysctl -n hw.ncpu)"
+      - name: Save the vcpkg binary cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .state/vcpkg-bincache
+          key: vcpkg-macos-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/ports/**', 'cmake/triplets/**') }}-${{ github.run_id }}
       - name: Package
         run: |
           set -euo pipefail

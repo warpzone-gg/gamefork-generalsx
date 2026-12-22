@@ -62,8 +62,13 @@ windows)
 	# midl.exe stand-in (scripts/warpzone/midl.exe): widl with mingw-w64's IDL files
 	ln -sf "$(command -v i686-w64-mingw32-widl)" .toolchain/bin/i686-w64-mingw32-widl
 	ln -sf ../../scripts/warpzone/midl.exe .toolchain/bin/midl.exe
-	mkdir -p .toolchain/wine/include/wine
-	ln -sfn /usr/share/mingw-w64/include .toolchain/wine/include/wine/windows ;;
+	# Wine's IDL files and stdole2.tlb (libwine-dev), where the shim looks for them
+	idl="$(find /usr/include/wine /usr/share/mingw-w64 /usr/i686-w64-mingw32 -name oaidl.idl 2>/dev/null | head -1)"
+	tlb="$(find /usr/lib -name stdole2.tlb 2>/dev/null | head -1)"
+	[ -n "$idl" ] || { echo "no oaidl.idl" >&2; exit 1; }
+	mkdir -p .toolchain/wine/include/wine .toolchain/wine/lib/wine
+	ln -sfn "$(dirname "$idl")" .toolchain/wine/include/wine/windows
+	[ -n "$tlb" ] && ln -sfn "$(dirname "$tlb")" .toolchain/wine/lib/wine/i386-windows ;;
 android)
 	wz_get aarch64-linux-android tar.gz
 	# NDK r27c, SDK and JDK 17 of the runner, Gradle 8.10.2, where env.sh looks for them
