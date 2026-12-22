@@ -54,8 +54,8 @@ windows)
 	curl -fsSL "https://github.com/Jake-Shadle/xwin/releases/download/$XWIN_VERSION/xwin-$XWIN_VERSION-x86_64-unknown-linux-musl.tar.gz" \
 		| tar -xz -C .state/dl
 	".state/dl/xwin-$XWIN_VERSION-x86_64-unknown-linux-musl/xwin" --accept-license --arch x86 \
-		--crt-version 14.44.17.14 --sdk-version 10.0.26100 --include-debug-libs --cache-dir .state/xwin-cache \
-		splat --use-winsysroot-style --preserve-ms-arch-notation --output .toolchain/msvc
+		--crt-version 14.44.17.14 --sdk-version 10.0.26100 --cache-dir .state/xwin-cache \
+		splat --include-debug-libs --use-winsysroot-style --preserve-ms-arch-notation --output .toolchain/msvc
 	rm -rf .state/xwin-cache
 	mkdir -p .toolchain/msvc/VC/Auxiliary/Build
 	echo 14.44.17.14 > .toolchain/msvc/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt
