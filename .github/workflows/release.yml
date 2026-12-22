@@ -64,7 +64,7 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
             libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev \
             libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev libthai-dev libwayland-dev \
-            libdecor-0-dev liburing-dev libvulkan-dev wayland-protocols libfribidi-dev
+            libdecor-0-dev liburing-dev libvulkan-dev wayland-protocols libfribidi-dev libpng-dev zlib1g-dev
       - uses: actions/checkout@v4
       - name: vcpkg binary cache
         uses: actions/cache@v4
