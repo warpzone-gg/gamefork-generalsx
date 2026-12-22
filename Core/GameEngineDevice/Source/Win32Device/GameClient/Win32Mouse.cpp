@@ -27,6 +27,7 @@
 // Desc:       Interface for the mouse using only the Win32 messages
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
+#include "Common/WarpzoneSplit.h"
 #include <windows.h>
 
 #include "Common/Debug.h"
@@ -416,7 +417,8 @@ void Win32Mouse::setCursor( MouseCursor cursor )
 	if (m_lostFocus)
 		return;	//stop messing with mouse cursor if we don't have focus.
 
-	if (cursor == NONE || !m_visible)
+	// (split screen: every window draws its own cursor into its frame, W3DMouse::draw)
+	if (cursor == NONE || !m_visible || WarpzoneSplit::active())
 		SetCursor( nullptr );
 	else
 	{
@@ -471,4 +473,18 @@ void Win32Mouse::releaseCapture()
 		onCursorCaptured(false);
 	}
 
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Warpzone: move the OS cursor to a client-area position (gamepad cursor) */
+//-------------------------------------------------------------------------------------------------
+void Win32Mouse::warpOsPointer( Int x, Int y )
+{
+	if( !ApplicationHWnd )
+		return;
+	POINT p;
+	p.x = x;
+	p.y = y;
+	::ClientToScreen( ApplicationHWnd, &p );
+	::SetCursorPos( p.x, p.y );
 }

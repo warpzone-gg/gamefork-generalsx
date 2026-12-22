@@ -114,6 +114,12 @@ void LookAtTranslator::stopScrolling()
 //-----------------------------------------------------------------------------
 Bool LookAtTranslator::canScrollAtScreenEdge() const
 {
+#if defined(__ANDROID__)
+	// Warpzone: no edge scrolling on touch screens. The cursor stays where the last finger was
+	// (or at 0,0 until the first touch), so a tap at the screen border, or a match started
+	// before any touch, scrolled the map on and on into a corner (2026-11-29).
+	return false;
+#endif
 	if (!TheMouse->isCursorCaptured())
 		return false;
 

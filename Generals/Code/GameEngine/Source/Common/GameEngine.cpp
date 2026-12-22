@@ -996,6 +996,11 @@ void GameEngine::execute()
 #endif
 
 	}
+
+	// Warpzone: a match still running when the game is closed is kept as a replay too
+	// (stopRecording finishes the file and archives it).
+	if (TheRecorder && TheRecorder->getMode() == RECORDERMODETYPE_RECORD)
+		TheRecorder->stopRecording();
 }
 
 /** -----------------------------------------------------------------------------------------------

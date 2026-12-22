@@ -51,6 +51,10 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////
 //-----------------------------------------------------------------------------
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/WarpzoneServices.h"
+#include "GameNetwork/WarpzoneNet.h"
+#include "Common/WarpzoneSplit.h"
+#include "Common/WarpzoneText.h"
 
 #include "Common/AudioAffect.h"
 #include "Common/AudioEventRTS.h"
@@ -70,6 +74,7 @@
 #include "Common/ReplaySimulation.h"
 #include "Common/ScoreKeeper.h"
 #include "Common/SkirmishBattleHonors.h"
+#include "Common/BotElo.h"
 #include "Common/ThingFactory.h"
 #include "GameLogic/FPUControl.h"
 #include "GameLogic/GameLogic.h"
@@ -284,6 +289,54 @@ Bool g_playMusic = FALSE;
 Bool ReplayWasPressed = FALSE;
 /** Initialize the ScoreScreen */
 //-------------------------------------------------------------------------------------------------
+// Warpzone: the achievements this game unlocked, in a band of their own above the chat box
+static void showUnlockedAchievements()
+{
+	const UnicodeString names = Warpzone::takeUnlockedText();
+	if (parent == nullptr)
+		return;
+	const NameKeyType id = TheNameKeyGenerator->nameToKey("ScoreScreen.wnd:WarpzoneAchievements");
+	GameWindow *win = TheWindowManager->winGetWindowFromId(parent, id);
+	if (names.isEmpty())
+	{
+		if (win)
+			win->winHide(TRUE);	// from an earlier score screen
+		return;
+	}
+	if (win == nullptr)
+	{
+		Int pw = 0, ph = 0, px = 0, py = 0;
+		parent->winGetSize(&pw, &ph);
+		parent->winGetScreenPosition(&px, &py);
+		const Int size = max(12, (Int)(TheDisplay->getHeight() * 16 / 720));
+		Int y = ph * 58 / 100;
+		if (listboxChatWindowScoreScreen)
+		{
+			Int lx, ly;
+			listboxChatWindowScoreScreen->winGetScreenPosition(&lx, &ly);
+			y = ly - py - size * 2 - 8;
+		}
+		WinInstanceData inst;
+		TextData td;
+		inst.init();
+		memset(&td, 0, sizeof(td));
+		td.centered = 1;
+		inst.m_style = GWS_STATIC_TEXT;
+		win = TheWindowManager->gogoGadgetStaticText(parent, WIN_STATUS_ENABLED | WIN_STATUS_NO_INPUT,
+			pw / 20, y, pw - pw / 10, size * 2, &inst, &td, nullptr, TRUE);
+		if (win == nullptr)
+			return;
+		win->winSetWindowId(id);
+		win->winSetFont(TheWindowManager->winFindFont("Arial", size, TRUE));
+		win->winSetEnabledColor(0, GameMakeColor(0, 0, 0, 170));
+		win->winSetEnabledBorderColor(0, WIN_COLOR_UNDEFINED);
+		win->winSetEnabledTextColors(GameMakeColor(255, 214, 90, 255), GameMakeColor(0, 0, 0, 255));
+	}
+	GadgetStaticTextSetText(win,
+		WarpzoneText::get("cnc-ach-unlocked", L"Achievement unlocked: { $names }", WarpzoneText::Arg("names", names)));
+	win->winHide(FALSE);
+}
+
 void ScoreScreenInit( WindowLayout *layout, void *userData )
 {
 	//Play music after subsystems get reset including the audio...
@@ -399,6 +452,7 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 
 	// Make Sure the layout is visible
 	layout->hide( FALSE );
+	showUnlockedAchievements();
 
 	// set keyboard focus to main parent
 	TheWindowManager->winSetFocus( parent );
@@ -434,6 +488,8 @@ void ScoreScreenShutdown( WindowLayout *layout, void *userData )
 
 	TheAudio->removeAudioEvent( AHSV_StopTheMusicFade );
 
+	// Warpzone: stats, honors and Generals' Challenge progress follow the account
+	Warpzone::onProgressChanged();
 }
 
 /** Update the ScoreScreen */
@@ -451,6 +507,7 @@ void ScoreScreenUpdate( WindowLayout * layout, void *userData)
 	{
 		finishSinglePlayerInit();
 		s_needToFinishSinglePlayerInit = FALSE;
+		showUnlockedAchievements();
 	}
 
 	//TheGameLogic->clearGameData() gets called after ScoreScreenInit and before the
@@ -880,7 +937,10 @@ void finishSinglePlayerInit()
 			AudioEventRTS event( general->getWinSound() );
 			TheAudio->addAudioEvent( &event );
 			TheAudio->update();
+			Warpzone::unlockAchievement("challenge-win");
 		}
+		else
+			Warpzone::unlockAchievement("mission-win");
 
 		TheCampaignManager->gotoNextMission();
 
@@ -894,6 +954,19 @@ void finishSinglePlayerInit()
 			{
 				GameDifficulty difficulty = TheCampaignManager->getGameDifficulty();
 				SkirmishBattleHonors stats;
+				// Warpzone achievements
+				if (campaign->m_name.compareNoCase("USA") == 0)
+					Warpzone::unlockAchievement("campaign-usa");
+				else if (campaign->m_name.compareNoCase("China") == 0)
+					Warpzone::unlockAchievement("campaign-china");
+				else if (campaign->m_name.compareNoCase("GLA") == 0)
+					Warpzone::unlockAchievement("campaign-gla");
+				if (difficulty == DIFFICULTY_HARD && (campaign->m_name.compareNoCase("USA") == 0
+					|| campaign->m_name.compareNoCase("China") == 0 || campaign->m_name.compareNoCase("GLA") == 0))
+					Warpzone::unlockAchievement("campaign-hard");
+				if (campaign->isChallengeCampaign())
+					Warpzone::unlockAchievement("generals-challenge");
+
 				if (campaign->m_name.compareNoCase("USA") == 0)
 				{
 					stats.setUSACampaignComplete(difficulty);
@@ -1521,6 +1594,62 @@ static inline int CheckForApocalypse( ScoreKeeper *s, const char* szWeapon )
 /** Populate the various windows with the information about the game based on each player's score
 		keeper. */
 //-------------------------------------------------------------------------------------------------
+// Warpzone achievements of a finished skirmish, LAN or online game (the local player; see
+// packaging/warpzone/command-conquer-generals.toml [[achievements]]). Before rankedFinished.
+static void unlockMatchAchievements(Player *player, Bool lan)
+{
+	if (Warpzone::resumedFromReplay() || player == nullptr || player->isPlayerObserver() || TheGameInfo == nullptr)
+		return;
+	if (lan && TheGameLogic->isCoopCampaign())
+	{
+		if (TheCampaignManager && TheCampaignManager->isVictorious())
+			Warpzone::unlockAchievement("coop-mission");
+		return;
+	}
+	if (TheGameInfo->isSandbox() || !TheVictoryConditions->isLocalAlliedVictory())
+		return;
+	const PlayerTemplate *pt = player->getPlayerTemplate();
+	const AsciiString base = pt ? pt->getBaseSide() : AsciiString::TheEmptyString;
+	if (base.compareNoCase("USA") == 0 || base.compareNoCase("America") == 0)
+		Warpzone::unlockAchievement("win-usa");
+	else if (base.compareNoCase("China") == 0)
+		Warpzone::unlockAchievement("win-china");
+	else if (base.compareNoCase("GLA") == 0)
+		Warpzone::unlockAchievement("win-gla");
+	const UnsignedInt endFrame = TheVictoryConditions->getEndFrame() ? TheVictoryConditions->getEndFrame() : TheGameLogic->getFrame();
+	if (endFrame < 10 * 60 * LOGICFRAMES_PER_SECOND)
+		Warpzone::unlockAchievement("blitz");
+	Int hardEnemies = 0, humanEnemies = 0, allies = 0;
+	for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		Player *p = ThePlayerList->getNthPlayer(i);
+		if (p == nullptr || p == player || p->isPlayerObserver() || p->isArchonFollower() || p->getPlayerTemplate() == nullptr
+			|| !p->getPlayerTemplate()->isPlayableSide())
+			continue;
+		if (player->getRelationship(p->getDefaultTeam()) == ENEMIES)
+		{
+			if (p->getPlayerType() == PLAYER_HUMAN)
+				++humanEnemies;
+			else if (p->getPlayerDifficulty() == DIFFICULTY_HARD)
+				++hardEnemies;
+		}
+		else if (player->getRelationship(p->getDefaultTeam()) == ALLIES)
+			++allies;
+	}
+	if (hardEnemies >= 1)
+		Warpzone::unlockAchievement("win-hard");
+	if (hardEnemies >= 3 && allies == 0)
+		Warpzone::unlockAchievement("win-outnumbered");
+	if (lan && humanEnemies > 0)
+	{
+		Warpzone::unlockAchievement("win-versus");
+		if (WarpzoneSplit::active())
+			Warpzone::unlockAchievement("split-screen-win");
+	}
+	if (lan && WarpzoneNet::rankedMatch())
+		Warpzone::unlockAchievement("win-ranked");
+}
+
 void populatePlayerInfo( Player *player, Int pos)
 {
 	if(!player || pos < 0 || pos >= MAX_SLOTS)
@@ -1706,7 +1835,26 @@ winName.format("ScoreScreen.wnd:StaticTextScore%d", pos);
 	}
 
 
-	if ( screenType == SCORESCREEN_SKIRMISH && player->isLocalPlayer() )
+	// Warpzone: LAN and online matches (split screen too) count for the player's account, and a
+	// ranked match reports its result to the Warpzone ladder
+	if ( screenType == SCORESCREEN_LAN && player->isLocalPlayer() && !TheGameInfo->isSandbox() && !player->isPlayerObserver()
+		&& player->getPlayerTemplate() != nullptr )
+	{
+		const Bool victory = TheVictoryConditions->isLocalAlliedVictory();
+		const Bool defeat = !victory && (TheVictoryConditions->isLocalAlliedDefeat() || !player->isPlayerActive());
+		if (victory || defeat)
+		{
+			SkirmishBattleHonors lanStats;
+			const AsciiString key = victory ? "WarpzoneLanWins" : "WarpzoneLanLosses";
+			lanStats.setInt(key, lanStats.getInt(key, 0) + 1);
+			lanStats.write();
+		}
+		unlockMatchAchievements(player, TRUE);
+		WarpzoneNet::rankedFinished(victory);
+	}
+
+	// Warpzone: a game played on from a replay counts for nothing (no stats, Elo, leaderboards)
+	if ( screenType == SCORESCREEN_SKIRMISH && player->isLocalPlayer() && !Warpzone::resumedFromReplay() )
 	{
 		if (TheGameInfo->isSandbox() || !(TheVictoryConditions->isLocalAlliedDefeat() || TheVictoryConditions->isLocalAlliedVictory()))
 		{
@@ -1720,6 +1868,29 @@ winName.format("ScoreScreen.wnd:StaticTextScore%d", pos);
 		}
 
 		SkirmishBattleHonors stats;
+
+		// Warpzone: the player's skirmish Elo against the rated AI levels
+		{
+			const Int localSlot = TheGameInfo->getLocalSlotNum();
+			const GameSlot *mine = localSlot >= 0 ? TheGameInfo->getConstSlot(localSlot) : nullptr;
+			double allied = 0.0, enemy = 0.0;
+			for (Int i = 0; mine && i < MAX_SLOTS; ++i)
+			{
+				const GameSlot *slot = TheGameInfo->getConstSlot(i);
+				if (i == localSlot || !slot || !slot->isAI())
+					continue;
+				const Bool ally = mine->getTeamNumber() >= 0 && slot->getTeamNumber() == mine->getTeamNumber();
+				(ally ? allied : enemy) += botStrengthForSlotState(slot->getState());
+			}
+			const Int before = stats.getRating();
+			const Int after = botEloAfterSkirmish(before, stats.getRatedGames(), allied, enemy, TheVictoryConditions->isLocalAlliedVictory());
+			if (enemy > 0.0)
+			{
+				stats.setRating(after);
+				stats.setRatedGames(stats.getRatedGames() + 1);
+				DEBUG_LOG(("Warpzone skirmish Elo %d -> %d", before, after));
+			}
+		}
 
 		if (TheVictoryConditions->isLocalAlliedVictory())
 		{
@@ -1749,6 +1920,9 @@ winName.format("ScoreScreen.wnd:StaticTextScore%d", pos);
 		}
 
 		stats.write();
+		unlockMatchAchievements(player, FALSE);
+		// Warpzone: leaderboards, and warp starts a new game next time
+		Warpzone::onSkirmishFinished( TheVictoryConditions->isLocalAlliedVictory(), TheGameLogic->getFrame() );
 	}
 
 	if ( screenType == SCORESCREEN_INTERNET )

@@ -30,6 +30,11 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/WarpzoneText.h"
+#include "Common/WarpzoneServices.h"
+#include "Common/WarpzoneMods.h"
+#include "Common/WarpzoneVanilla.h"
+
 #include "gamespy/ghttp/ghttp.h"
 
 #include "Common/GameEngine.h"
@@ -81,6 +86,11 @@
 #include "GameClient/GadgetPushButton.h"
 #include <SDL3/SDL.h>
 #endif
+
+#include "GameNetwork/WarpzoneNet.h"
+#include "Common/WarpzoneSplit.h"
+#include "Common/WarpzoneGameSwitch.h"
+#include "Common/SplitScreen.h"
 
 // GeneralsX @feature GeneralsOnline NGMP browser-based login
 #ifdef SAGE_USE_NGMP
@@ -455,6 +465,14 @@ static void initLabelVersion()
 	} else {
 		creditText.translate("GeneralsX - Multiplatform C&C Generals");
 	}
+	// Warpzone: name the active mods (launcher Mods tab) next to the watermark
+	if (!WarpzoneMods::summary().empty() && !WarpzoneVanilla::active())
+	{
+		UnicodeString list, mods = L"   ";
+		list.translate(WarpzoneMods::summary().c_str());
+		mods.concat(WarpzoneText::get("cnc-menu-mods", L"Mods: { $mods }", WarpzoneText::Arg("mods", list)));
+		creditText.concat(mods);
+	}
 
 	if (labelVersion)
 	{
@@ -475,7 +493,8 @@ static void initLabelVersion()
 			instData.m_style = GWS_STATIC_TEXT | GWS_MOUSE_TRACK;
 			instData.m_textLabelString = "GeneralsXCreditLabel";
 
-			const Int width = TheDisplay->getWidth() - 16;
+			// GeneralsX @feature ClaudeCode 22/11/2026 Relative to the main menu parent, which spans the UI layout rect.
+			const Int width = TheDisplay->getUILayoutWidth() - 16;
 			const Int height = 28;
 			const Int x = 8;
 			const Int y = TheDisplay->getHeight() - height - 8;
@@ -503,6 +522,110 @@ static void initLabelVersion()
 			}
 		}
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Warpzone: the Warp button (resume the last game, or a skirmish with the last settings),
+// dressed like Solo Play and placed below the stock buttons.
+//-------------------------------------------------------------------------------------------------
+static GameWindow *buttonWarp = nullptr;
+static GameWindow *buttonSplit = nullptr;	// Warpzone: split screen (WarpzoneSplit.h)
+static GameWindow *buttonSwitchGame = nullptr;	// Warpzone: to the base game Generals (WarpzoneGameSwitch.h)
+
+// a push button dressed like Solo Play, `row` rows below Exit Game (row 1 = the first one)
+static GameWindow *createMenuButton(const char *idName, Int row, const char *label, const wchar_t *tooltip, const wchar_t *text)
+{
+	if (buttonSinglePlayer == nullptr)
+		return nullptr;
+	const NameKeyType id = TheNameKeyGenerator->nameToKey(idName);
+	GameWindow *like = buttonSinglePlayer;
+	// a child of the full-screen menu window: the button panel is only as tall as its buttons
+	GameWindow *parent = parentMainMenu;
+	GameWindow *button = TheWindowManager->winGetWindowFromId(parent, id);
+	if (button)
+		return button;
+	Int x, y, w, h, px, py;
+	like->winGetScreenPosition(&x, &y);
+	parent->winGetScreenPosition(&px, &py);
+	x -= px;
+	y -= py;
+	like->winGetSize(&w, &h);
+	// rows below Exit Game, at the spacing of the stock buttons
+	Int step = h + h / 3;
+	if (buttonMultiPlayer)
+	{
+		Int mx, my;
+		buttonMultiPlayer->winGetScreenPosition(&mx, &my);
+		my -= py;
+		if (my > y)
+			step = my - y;
+	}
+	if (buttonExit)
+	{
+		Int ex, ey;
+		buttonExit->winGetScreenPosition(&ex, &ey);
+		y = ey - py + step / 3 + row * step;
+	}
+	else
+		y = y - row * step;
+	WinInstanceData inst;
+	inst.init();
+	BitSet(inst.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK);
+	inst.m_textLabelString = label;
+	inst.setTooltipText(tooltip);
+	button = TheWindowManager->gogoGadgetPushButton(parent, WIN_STATUS_ENABLED | (like->winGetStatus() & WIN_STATUS_IMAGE),
+		x, y, w, h, &inst, nullptr, TRUE);
+	if (button == nullptr)
+		return nullptr;
+	button->winSetWindowId(id);
+	// clicks go where Solo Play's go (the main menu's system callback)
+	for (Int i = 0; i < MAX_DRAW_DATA; ++i)
+	{
+		button->winSetEnabledImage(i, like->winGetEnabledImage(i));
+		button->winSetEnabledColor(i, like->winGetEnabledColor(i));
+		button->winSetEnabledBorderColor(i, like->winGetEnabledBorderColor(i));
+		button->winSetDisabledImage(i, like->winGetDisabledImage(i));
+		button->winSetDisabledColor(i, like->winGetDisabledColor(i));
+		button->winSetDisabledBorderColor(i, like->winGetDisabledBorderColor(i));
+		button->winSetHiliteImage(i, like->winGetHiliteImage(i));
+		button->winSetHiliteColor(i, like->winGetHiliteColor(i));
+		button->winSetHiliteBorderColor(i, like->winGetHiliteBorderColor(i));
+	}
+	button->winSetEnabledTextColors(like->winGetEnabledTextColor(), like->winGetEnabledTextBorderColor());
+	button->winSetDisabledTextColors(like->winGetDisabledTextColor(), like->winGetDisabledTextBorderColor());
+	button->winSetHiliteTextColors(like->winGetHiliteTextColor(), like->winGetHiliteTextBorderColor());
+	if (like->winGetFont())
+		button->winSetFont(like->winGetFont());
+	GadgetButtonSetText(button, UnicodeString(text));
+	return button;
+}
+
+static void createWarpButton()
+{
+	Int row = 1;
+	// vanilla mode: the original main menu (WarpzoneVanilla.h)
+	if (WarpzoneVanilla::active())
+		return;
+	// split screen players 2+ are guests in player 1's session: no warp, no split button
+	if (WarpzoneSplit::index() > 1)
+		return;
+	if (Warpzone::enabled() && !WarpzoneSplit::active())
+		buttonWarp = createMenuButton("MainMenu.wnd:ButtonWarpzoneWarp", row++, "WarpzoneWarp",
+			WarpzoneText::get("cnc-menu-warp-tip", L"Warp: continue your last game, or start a skirmish with your last settings").str(), WarpzoneText::get("cnc-menu-warp", L"WARP").str());
+	if (WarpzoneGameSwitch::available() && !WarpzoneSplit::active())
+		buttonSwitchGame = createMenuButton("MainMenu.wnd:ButtonWarpzoneSwitchGame", row++, "WarpzoneSwitchGame",
+			WarpzoneText::get("cnc-menu-generals-tip", L"Play the original Command & Conquer: Generals (without Zero Hour)").str(), WarpzoneText::get("cnc-menu-generals", L"GENERALS").str());
+#if defined(__ANDROID__)
+	// one process per player needs a desktop: no split screen on Android
+	(void)row;
+	return;
+#endif
+	if (WarpzoneSplit::active())
+		buttonSplit = createMenuButton("MainMenu.wnd:ButtonWarpzoneSplit", row++, "WarpzoneSplit",
+			WarpzoneText::get("cnc-menu-one-screen-tip", L"Back to one player on this screen (closes the other players' windows)").str(), WarpzoneText::get("cnc-menu-one-screen", L"ONE SCREEN").str());
+	else
+		buttonSplit = createMenuButton("MainMenu.wnd:ButtonWarpzoneSplit", row++, "WarpzoneSplit",
+			WarpzoneText::get("cnc-menu-split-tip", L"Split screen: one window per connected controller (at least 2 players), joined in a LAN game. Mouse and keyboard work in every window.").str(), WarpzoneText::get("cnc-menu-split", L"SPLIT SCREEN").str());
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -655,6 +778,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 #endif
 
 	initLabelVersion();
+	createWarpButton();
 
 	//TheShell->registerWithAnimateManager(buttonCampaign, WIN_ANIMATION_SLIDE_LEFT, TRUE, 800);
 	//TheShell->registerWithAnimateManager(buttonSkirmish, WIN_ANIMATION_SLIDE_LEFT, TRUE, 600);
@@ -913,6 +1037,21 @@ void ResolutionDialogUpdate()
 void DownloadMenuUpdate( WindowLayout *layout, void *userData );
 void MainMenuUpdate( WindowLayout *layout, void *userData )
 {
+	// Warpzone: the Warp and split screen buttons show with the main buttons (not with the Solo Play / Multiplayer lists)
+	if ((buttonWarp || buttonSplit || buttonSwitchGame) && buttonSinglePlayer)
+	{
+		Bool shown = TRUE;
+		for (GameWindow *w = buttonSinglePlayer; w != nullptr && w != parentMainMenu; w = w->winGetParent())
+			if (w->winIsHidden())
+				shown = FALSE;
+		if (buttonWarp && buttonWarp->winIsHidden() == shown)
+			buttonWarp->winHide(!shown);
+		if (buttonSplit && buttonSplit->winIsHidden() == shown)
+			buttonSplit->winHide(!shown);
+		if (buttonSwitchGame && buttonSwitchGame->winIsHidden() == shown)
+			buttonSwitchGame->winHide(!shown);
+	}
+
 	if( TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() )
 	{
 		return;
@@ -963,7 +1102,8 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 			const Int btnW = 260;
 			const Int btnH = 26;
 			const Int margin = 8;
-			const Int x = TheDisplay->getWidth()  - btnW - margin;
+			// GeneralsX @feature ClaudeCode 22/11/2026 Relative to the main menu parent, which spans the UI layout rect.
+			const Int x = TheDisplay->getUILayoutWidth()  - btnW - margin;
 			const Int y = TheDisplay->getHeight() - btnH - margin;
 
 			WinInstanceData instData;
@@ -1071,6 +1211,25 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 		else
 			initialGadgetDelay--;
 	}
+
+#if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+	// GeneralsX @android FadiLabib 07/07/2026 - Touch has no hover. On desktop the
+	// menu hides until the mouse moves 20px (MainMenuInput's GWM_MOUSE_POS handler);
+	// on a touch screen that costs the user their ENTIRE first tap: the tap's hover
+	// motion triggers the reveal, and its deferred click lands mid-reveal-transition
+	// while the buttons are still transition-hidden (winPointInChild skips hidden
+	// windows), so the click is swallowed. Auto-reveal once the intro logo delay has
+	// elapsed — this is the engine's own commented-out auto-show path, revived for
+	// touch platforms. justEntered==FALSE means initialGadgetDelay already ran down.
+	if( notShown && !justEntered && dropDownWindows[DROPDOWN_MAIN] )
+	{
+		dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
+		TheTransitionHandler->setGroup("MainMenuFade", TRUE);
+		TheTransitionHandler->setGroup("MainMenuDefaultMenu");
+		TheMouse->setVisibility(TRUE);
+		notShown = FALSE;
+	}
+#endif
 
 	if(dontAllowTransitions && TheTransitionHandler->isFinished())
 		dontAllowTransitions = FALSE;
@@ -1510,6 +1669,25 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 
 			if(buttonPushed)
 				break;
+			if (buttonWarp != nullptr && control == buttonWarp)
+			{
+				Warpzone::warpNow();
+				break;
+			}
+			if (buttonSwitchGame != nullptr && control == buttonSwitchGame)
+			{
+				// the start program starts the base game instead (WarpzoneGameSwitch.h)
+				WarpzoneGameSwitch::requestedExit() = WarpzoneGameSwitch::EXIT_GENERALS;
+				quitCallback();
+				break;
+			}
+			if (buttonSplit != nullptr && control == buttonSplit)
+			{
+				// the start program restarts us as one process per player (WarpzoneSplit.h)
+				WarpzoneSplit::requestedPlayers() = WarpzoneSplit::active() ? 1 : SplitScreen::playersToStart();
+				quitCallback();
+				break;
+			}
 #if defined(RTS_DEBUG) || defined RTS_PROFILE_LEGACY
 			if( control == buttonCampaign )
 			{
@@ -1690,6 +1868,19 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				if(dontAllowTransitions)
 					break;
 
+				// Warpzone: Online = games over Warpzone rooms, in the LAN lobby (WarpzoneNet)
+				if (WarpzoneNet::available())
+				{
+					dontAllowTransitions = TRUE;
+					buttonPushed = TRUE;
+					dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
+					TheTransitionHandler->reverse("MainMenuMultiPlayerMenuTransitionToNext");
+					WarpzoneNet::setOnline(TRUE);
+					TheShell->push( "Menus/LanLobbyMenu.wnd" );
+					dropDown = DROPDOWN_NONE;
+					break;
+				}
+
 #if defined(SAGE_USE_NGMP) && defined(SAGE_UPDATE_CHECK)
 				// GeneralsX @feature fbraz3 07/10/2026 Require latest game version and gate Online button until update check finishes
 				if (!NGMP::IsDevelopment()) {
@@ -1747,6 +1938,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				buttonPushed = TRUE;
 				dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
 				TheTransitionHandler->reverse("MainMenuMultiPlayerMenuTransitionToNext");
+				WarpzoneNet::setOnline(FALSE);
 				TheShell->push( "Menus/LanLobbyMenu.wnd" );
 
 				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_SELECTED]);

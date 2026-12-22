@@ -126,6 +126,12 @@ public:
 	virtual UnsignedInt getPingFrame() = 0;
 	virtual Int getPingsSent() = 0;
 	virtual Int getPingsReceived() = 0;
+
+	// Warpzone: rejoining a running game (see GameNetwork/WarpzoneRejoin.h).
+	virtual void rejoinPlayer(Int slot, UnsignedInt ip) { }								///< a dropped player is back (lockstep frame of MSG_WZ_PLAYER_REJOIN)
+	virtual Bool startCatchUp(const struct RejoinCatchUp &info) { return FALSE; }	///< on the rejoiner, before the map loads
+	virtual Bool isCatchingUp() { return FALSE; }													///< the rejoiner simulates recorded frames
+	virtual UnsignedInt getCatchUpEndFrame() { return 0; }
 };
 
 

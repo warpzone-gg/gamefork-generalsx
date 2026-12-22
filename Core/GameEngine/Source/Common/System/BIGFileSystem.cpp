@@ -42,6 +42,7 @@
 
 #include <cstdlib>
 #include <cstdio>
+#include "Common/WarpzoneMods.h"
 #include <cstring>
 
 #if defined(_UNIX)
@@ -579,6 +580,24 @@ void BIGFileSystem::init() {
 #if RTS_ZEROHOUR
     loadBaseGeneralsAssetsForZH(this, primaryAssetsDirectory);
 #endif
+
+	// Warpzone: GeneralsX's own archive (generalsx.big) may also sit next to the
+	// executable instead of in the game folder, so the player's game files stay
+	// untouched. Mounted last, over everything, like the primary scan does.
+	// Zero Hour only: its MainMenu.wnd is Zero Hour's, and over the base game's menu
+	// Skirmish does nothing and a "Generals Challenge" button appears (tested 2026-11-09).
+#if RTS_ZEROHOUR
+	AsciiString exeDirectory;
+	if (getExecutableDirectory(exeDirectory)) {
+		AsciiString archive = exeDirectory;
+		archive.concat("/generalsx.big");
+		if (TheLocalFileSystem->doesFileExist(archive.str())) {
+			if (loadOneArchiveFile(archive, TRUE)) {
+				fprintf(stderr, "[ASSET_ROOT] Mounted '%s' from the executable directory\n", archive.str());
+			}
+		}
+	}
+#endif
 }
 
 void BIGFileSystem::reset() {
@@ -855,5 +874,13 @@ void BIGFileSystem::loadMods()
 		MAYBE_UNUSED Bool ret = loadArchiveFilesFromDirectory(TheGlobalData->m_modDir, "*.big", TRUE, FALSE);
 		(void)ret;
 		DEBUG_ASSERTLOG(ret, ("loadArchiveFilesFromDirectory(%s) returned FALSE!", TheGlobalData->m_modDir.str()));
+	}
+
+	// Warpzone: the active mods of the launcher's Mods tab, in load order (later ones win).
+	WarpzoneMods::load();
+	for (const WarpzoneMods::Mod &m : WarpzoneMods::active())
+	{
+		if (!loadArchiveFilesFromDirectory(m.dir, "*.big", TRUE, FALSE))
+			fprintf(stderr, "[Warpzone] mods: %s %s has no .big archive\n", m.name.c_str(), m.version.c_str());
 	}
 }

@@ -236,7 +236,7 @@ Bool SpectreGunshipDeploymentUpdate::initiateIntentToDoSpecialPower(const Specia
 
     // MAKE THE GUNSHIP SELECTED
     // TheSuperHackers @bugfix arcticdolphin 04/03/2026 Only select the gunship on the local client that controls the unit.
-    TheGameLogic->selectObject( newGunship, TRUE, getObject()->getControllingPlayer()->getPlayerMask(), newGunship->isLocallyControlled() );
+    TheGameLogic->selectObject( newGunship, TRUE, getObject()->getControllingPlayer()->getArchonSelectionMask(), newGunship->isLocallyControlled() );
 
 
   }

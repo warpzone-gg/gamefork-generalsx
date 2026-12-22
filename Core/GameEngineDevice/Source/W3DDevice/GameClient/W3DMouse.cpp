@@ -46,6 +46,11 @@
 #include "GameClient/InGameUI.h"
 #include "WWLib/mutex.h"
 #include "WWLib/thread.h"
+#include "WW3D2/texture.h"
+#include "WW3D2/surfaceclass.h"
+#include "Common/WarpzoneSplit.h"
+#include "Common/GlobalData.h"
+#include <vector>
 
 
 //Since there can't be more than 1 mouse, might as well keep these static.
@@ -486,6 +491,94 @@ void W3DMouse::setCursor( MouseCursor cursor )
 extern HWND ApplicationHWnd;
 #endif
 
+#ifdef _WIN32
+// Warpzone: split screen (WarpzoneSplit.h): one OS pointer for every player's window, so each
+// window draws its cursor into its frame: the Windows cursor (.ani, first frame) as a texture.
+extern HCURSOR cursorResources[Mouse::NUM_MOUSE_CURSORS][MAX_2D_CURSOR_DIRECTIONS];
+static Image *s_splitImages[Mouse::NUM_MOUSE_CURSORS][MAX_2D_CURSOR_DIRECTIONS];
+static POINT s_splitHot[Mouse::NUM_MOUSE_CURSORS][MAX_2D_CURSOR_DIRECTIONS];
+
+static const Image *splitCursorImage(Int cursor, Int dir, POINT &hot)
+{
+	hot = s_splitHot[cursor][dir];
+	if (s_splitImages[cursor][dir])
+		return s_splitImages[cursor][dir];
+	HCURSOR hc = cursorResources[cursor][dir];
+	ICONINFO ii;
+	if (hc == nullptr || !GetIconInfo(hc, &ii))
+		return nullptr;
+	BITMAP bm;
+	GetObject(ii.hbmColor ? ii.hbmColor : ii.hbmMask, sizeof(bm), &bm);
+	const int w = bm.bmWidth;
+	const int h = ii.hbmColor ? bm.bmHeight : bm.bmHeight / 2;	// monochrome: AND mask over XOR mask
+	std::vector<UnsignedInt> color(w * h, 0), mask(w * h * 2, 0);
+	BITMAPINFO bi;
+	memset(&bi, 0, sizeof(bi));
+	bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+	bi.bmiHeader.biWidth = w;
+	bi.bmiHeader.biPlanes = 1;
+	bi.bmiHeader.biBitCount = 32;
+	bi.bmiHeader.biCompression = BI_RGB;
+	HDC dc = GetDC(nullptr);
+	if (ii.hbmColor)
+	{
+		bi.bmiHeader.biHeight = -h;
+		GetDIBits(dc, ii.hbmColor, 0, h, color.data(), &bi, DIB_RGB_COLORS);
+	}
+	const int maskRows = ii.hbmColor ? h : 2 * h;
+	bi.bmiHeader.biHeight = -maskRows;
+	GetDIBits(dc, ii.hbmMask, 0, maskRows, mask.data(), &bi, DIB_RGB_COLORS);
+	ReleaseDC(nullptr, dc);
+	Bool hasAlpha = FALSE;
+	for (int i = 0; ii.hbmColor && i < w * h; ++i)
+		if (color[i] >> 24)
+			hasAlpha = TRUE;
+	for (int i = 0; i < w * h; ++i)
+	{
+		const Bool transparent = (mask[i] & 0xFFFFFF) != 0;	// AND mask: white = keep the screen
+		if (!ii.hbmColor)
+			color[i] = (mask[i + w * h] & 0xFFFFFF) | (transparent ? 0u : 0xFF000000u);
+		else if (!hasAlpha)
+			color[i] = (color[i] & 0xFFFFFF) | (transparent ? 0u : 0xFF000000u);
+	}
+	if (ii.hbmColor)
+		DeleteObject(ii.hbmColor);
+	DeleteObject(ii.hbmMask);
+
+	TextureClass *texture = MSGNEW("TextureClass") TextureClass(w, h, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1);
+	SurfaceClass *surface = texture->Get_Surface_Level();
+	if (surface)
+	{
+		int pitch = 0;
+		unsigned char *bits = (unsigned char *)surface->Lock(&pitch);
+		if (bits)
+		{
+			for (int y = 0; y < h; ++y)
+				memcpy(bits + y * pitch, &color[y * w], w * 4);
+			surface->Unlock();
+		}
+		REF_PTR_RELEASE(surface);
+	}
+	Image *image = newInstance(Image);
+	Region2D uv;
+	uv.lo.x = 0.0f; uv.lo.y = 0.0f; uv.hi.x = 1.0f; uv.hi.y = 1.0f;
+	image->setStatus(IMAGE_STATUS_RAW_TEXTURE);
+	image->setRawTextureData(texture);
+	image->setUV(&uv);
+	image->setTextureWidth(w);
+	image->setTextureHeight(h);
+	ICoord2D size;
+	size.x = w;
+	size.y = h;
+	image->setImageSize(&size);
+	s_splitImages[cursor][dir] = image;
+	s_splitHot[cursor][dir].x = ii.xHotspot;
+	s_splitHot[cursor][dir].y = ii.yHotspot;
+	hot = s_splitHot[cursor][dir];
+	return image;
+}
+#endif
+
 void W3DMouse::draw()
 {
 	CriticalSectionClass::LockClass m(mutex);
@@ -494,6 +587,28 @@ void W3DMouse::draw()
 
 	//make sure the correct cursor image is selected
 	setCursor(m_currentCursor);
+
+#ifdef _WIN32
+	if (WarpzoneSplit::active() && m_currentRedrawMode == RM_WINDOWS && TheDisplay && !(TheGlobalData && TheGlobalData->m_loadScreenRender))
+	{
+		MouseCursor cursor = (m_currentCursor > NONE && m_currentCursor < NUM_MOUSE_CURSORS) ? m_currentCursor : ARROW;
+		Int dir = (m_directionFrame >= 0 && m_directionFrame < MAX_2D_CURSOR_DIRECTIONS) ? m_directionFrame : 0;
+		if (cursorResources[cursor][dir] == nullptr)
+		{
+			cursor = ARROW;
+			dir = 0;
+		}
+		POINT hot;
+		const Image *image = splitCursorImage(cursor, dir, hot);
+		if (image)
+		{
+			const Int x = m_currMouse.pos.x - hot.x, y = m_currMouse.pos.y - hot.y;
+			TheDisplay->drawImage(image, x, y, x + image->getImageWidth(), y + image->getImageHeight());
+		}
+		m_drawing = FALSE;
+		return;
+	}
+#endif
 
 #ifdef _WIN32
 	if (m_currentRedrawMode == RM_DX8 && m_currentD3DCursor != NONE)

@@ -47,6 +47,7 @@
 #include "GameNetwork/FileTransfer.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/networkutil.h"
+#include "GameNetwork/WarpzoneRejoin.h"
 
 LANAPI *TheLAN = nullptr;
 extern Bool LANbuttonPushed;
@@ -195,6 +196,66 @@ void LANAPI::OnGameStartTimer( Int seconds )
 	OnChat(L"SYSTEM", m_localIP, text, LANCHAT_SYSTEM);
 }
 
+// Warpzone: start the running game we dropped out of, from the packet router's recording.
+Bool LANAPI::startRejoinGame(const RejoinCatchUp &info)
+{
+	LANGameInfo *game = NEW LANGameInfo;
+	game->enterGame();
+	if (!ParseAsciiStringToGameInfo(game, info.gameOptions) || info.localSlot < 0 || info.localSlot >= MAX_SLOTS)
+	{
+		delete game;
+		return FALSE;
+	}
+	game->setLocalIP(m_localIP);
+	game->getSlot(info.localSlot)->setIP(m_localIP);
+	game->startGame(0);
+
+	TheMapCache->updateCache();
+	if (TheMapCache->findMap(game->getMap()) == nullptr)
+	{
+		delete game;
+		return FALSE;
+	}
+
+	if (m_currentGame)
+	{
+		removeGame(m_currentGame);
+		delete m_currentGame;
+	}
+	m_currentGame = game;
+	m_inLobby = false;
+	m_isInLANMenu = FALSE;
+
+	delete TheNetwork;
+	TheNetwork = NetworkInterface::createNetwork();
+	TheNetwork->init();
+	TheNetwork->setLocalAddress(m_localIP, 8088);
+	TheNetwork->initTransport();
+	TheNetwork->parseUserList(m_currentGame);
+	if (!TheNetwork->startCatchUp(info))
+	{
+		delete TheNetwork;
+		TheNetwork = nullptr;
+		m_currentGame = nullptr;
+		delete game;
+		m_inLobby = true;
+		m_isInLANMenu = TRUE;
+		return FALSE;
+	}
+
+	if (TheGameLogic->isInGame())
+		TheGameLogic->clearGameData();
+
+	WarpzoneRejoin::writeTicket(m_currentGame, info.localSlot);
+
+	TheWritableGlobalData->m_pendingFile = m_currentGame->getMap();
+	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
+	msg->appendIntegerArgument(GAME_LAN);
+	InitRandom( m_currentGame->getSeed() );
+	fprintf(stderr, "LANAPI::startRejoinGame - slot %d, map %s, live from frame %u\n", info.localSlot, m_currentGame->getMap().str(), info.endFrame);
+	return TRUE;
+}
+
 void LANAPI::OnGameStart()
 {
 	//DEBUG_LOG(("Map is '%s', preview is '%s'", m_currentGame->getMap().str(), GetPreviewFromMap(m_currentGame->getMap()).str()));
@@ -258,6 +319,9 @@ void LANAPI::OnGameStart()
 		}
 
 		m_currentGame->startGame(0);
+
+		// Warpzone: remember the game, so this player can rejoin it after a crash or a drop.
+		WarpzoneRejoin::writeTicket(m_currentGame, m_currentGame->getLocalSlotNum());
 
 		// shutdown the top, but do not pop it off the stack
 		//TheShell->hideShell();
@@ -433,7 +497,7 @@ void LANAPI::OnGameOptions( UnsignedInt playerIP, Int playerSlot, AsciiString op
 				}
 				else if (key == "Team")
 				{
-					if (val >= -1 && val < MAX_SLOTS/2 && val != slot->getTeamNumber() && slot->getPlayerTemplate() != PLAYERTEMPLATE_OBSERVER)
+					if (val >= -1 && val < MAX_SLOTS && val != slot->getTeamSetting() && slot->getPlayerTemplate() != PLAYERTEMPLATE_OBSERVER)
 					{
 						slot->setTeamNumber(val);
 						change = true;

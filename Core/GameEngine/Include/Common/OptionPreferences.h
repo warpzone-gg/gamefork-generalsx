@@ -38,6 +38,14 @@
 typedef UnsignedInt CursorCaptureMode;
 typedef UnsignedInt ScreenEdgeScrollMode;
 
+// Warpzone: default point size of the HUD readouts (network latency, render FPS, clock, game
+// time). On a phone 8 pt is unreadable (2026-11-25), so Android starts bigger.
+#if defined(__ANDROID__)
+enum { HUD_DEFAULT_FONT_SIZE = 14 };
+#else
+enum { HUD_DEFAULT_FONT_SIZE = 8 };
+#endif
+
 //-----------------------------------------------------------------------------
 // OptionsPreferences options menu class
 //-----------------------------------------------------------------------------
@@ -70,6 +78,16 @@ public:
 	Bool getArchiveReplaysEnabled() const;
 	Bool getAlternateMouseModeEnabled();
 	Bool getRightMouseScrollWithAlternateMouseEnabled() const;
+	// GeneralsX @feature ClaudeCode 22/11/2026 Hor+ camera projection options for displays wider than 16:9
+	Bool getUltrawideHorPlusEnabled() const;
+	void setUltrawideHorPlusEnabled(Bool val);
+	Real getUltrawideMaxHorizontalFOV() const;
+	void setUltrawideMaxHorizontalFOV(Real val);
+	// GeneralsX @feature ClaudeCode 22/11/2026 Centred 16:9 UI layout on displays wider than 16:9
+	Bool getUltrawideUIEnabled() const;
+	void setUltrawideUIEnabled(Bool val);
+	// Warpzone: control bar in its authored 4:3 aspect instead of stretched (Options.ini NativeAspectHUD)
+	Bool getNativeAspectHUDEnabled() const;
 	Bool getRetaliationModeEnabled();
 	Bool getDoubleClickAttackMoveEnabled();
 	Int getJpegQuality() const;

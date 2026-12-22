@@ -150,7 +150,8 @@ Bool Display::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bi
 	UnsignedInt oldDisplayHeight=getHeight();
 	UnsignedInt oldDisplayWidth=getWidth();
 	Int oldViewWidth=TheTacticalView->getWidth();
-	Int oldViewHeight=TheTacticalView->getHeight();
+	// GeneralsX @feature ClaudeCode 22/11/2026 The framed height is what was scaled for the control bar.
+	Int oldFramingHeight=TheTacticalView->getFramingHeight();
 	Int oldViewOriginX,oldViewOriginY;
 	TheTacticalView->getOrigin(&oldViewOriginX,&oldViewOriginY);
 
@@ -159,7 +160,20 @@ Bool Display::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bi
 
 	//Adjust view to match previous proportions
 	TheTacticalView->setWidth((Real)oldViewWidth/(Real)oldDisplayWidth*(Real)xres);
-	TheTacticalView->setHeight((Real)oldViewHeight/(Real)oldDisplayHeight*(Real)yres);
+	// GeneralsX @feature ClaudeCode 22/11/2026 Keep the framed proportion. If the view was shortened for the
+	// control bar and the new display lays the UI out in a centred rect, draw the view at full height and only
+	// frame the camera for the shortened height (see ControlBar::setScaledViewportHeight).
+	const Int newFramingHeight = (Int)((Real)oldFramingHeight/(Real)oldDisplayHeight*(Real)yres);
+	if (oldFramingHeight < (Int)oldDisplayHeight && getHudLayoutOriginX() > 0)
+	{
+		TheTacticalView->setFramingHeight(newFramingHeight);
+		TheTacticalView->setHeight(yres);
+	}
+	else
+	{
+		TheTacticalView->setFramingHeight(0);
+		TheTacticalView->setHeight(newFramingHeight);
+	}
 	TheTacticalView->setOrigin((Real)oldViewOriginX/(Real)oldDisplayWidth*(Real)xres,
 	(Real)oldViewOriginY/(Real)oldDisplayHeight*(Real)yres);
 	return TRUE;
@@ -168,6 +182,58 @@ Bool Display::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bi
 // Display::setWidth ==========================================================
 /** Set the width of the display */
 //=============================================================================
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ClaudeCode 22/11/2026 Width of the centred rect the UI is laid out in. See Display.h.
+//-------------------------------------------------------------------------------------------------
+Int Display::s_hudLayoutScope = 0;
+
+Int Display::getUILayoutWidth()
+{
+	if (s_hudLayoutScope > 0)
+		return getHudLayoutWidth();
+
+	const Int width = (Int)getWidth();
+	const Int height = (Int)getHeight();
+
+	if (TheGlobalData == nullptr || !TheGlobalData->m_ultrawideUI || height <= 0)
+		return width;
+
+	const Int maxWidth = (Int)((Real)height * UILayoutMaxAspectRatio + 0.5f);
+	return width > maxWidth ? maxWidth : width;
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ClaudeCode 22/11/2026 Left edge of the centred rect the UI is laid out in. See Display.h.
+//-------------------------------------------------------------------------------------------------
+Int Display::getUILayoutOriginX()
+{
+	return ((Int)getWidth() - getUILayoutWidth()) / 2;
+}
+
+// Warpzone: the rect the control bar is laid out in, see Display.h.
+Int Display::getHudLayoutWidth()
+{
+	const Int width = (Int)getWidth();
+	const Int height = (Int)getHeight();
+
+	if (TheGlobalData == nullptr || !TheGlobalData->m_nativeAspectHUD || height <= 0)
+	{
+		const Int scope = s_hudLayoutScope;
+		s_hudLayoutScope = 0;
+		const Int menuWidth = getUILayoutWidth();
+		s_hudLayoutScope = scope;
+		return menuWidth;
+	}
+
+	const Int maxWidth = (Int)((Real)height * HudLayoutAspectRatio + 0.5f);
+	return width > maxWidth ? maxWidth : width;
+}
+
+Int Display::getHudLayoutOriginX()
+{
+	return ((Int)getWidth() - getHudLayoutWidth()) / 2;
+}
+
 void Display::setWidth( UnsignedInt width )
 {
 

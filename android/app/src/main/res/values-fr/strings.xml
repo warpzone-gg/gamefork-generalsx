@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pick_folder">Choisir le dossier du jeu</string>
+    <string name="close">Fermer</string>
+    <string name="need_base_game">Zero Hour est en place, mais il faut aussi le jeu de base Generals.\n\nChoisissez le dossier de votre Command &amp; Conquer Generals (celui qui contient INI.big). La version Steam de Zero Hour le contient, sous le nom ZH_Generals.</string>
+    <string name="explain">Ce jeu utilise vos propres fichiers de jeu.\n\nChoisissez le dossier de votre Zero Hour (celui qui contient INIZH.big ; Steam, EA App, The First Decade ou les CD avec le patch 1.04). Vos autres appareils peuvent l\'envoyer avec le lanceur Warpzone (Envoyer à mes autres appareils) : il arrive alors dans Download/Warpzone/command-conquer-generals.\n\nEnviron 3 Go sont copiés dans l\'application.</string>
+    <string name="no_picker" formatted="true">Aucun sélecteur de dossier sur cet appareil : %1$s</string>
+    <string name="looking">Recherche des fichiers du jeu…</string>
+    <string name="no_game_files">Ni Zero Hour (INIZH.big) ni Generals (INI.big) dans ce dossier.</string>
+    <string name="zero_hour_missing">C\'est Generals ; Zero Hour (INIZH.big) manque encore.</string>
+    <string name="copying" formatted="true">Copie des fichiers du jeu… %1$d sur %2$d Mo\n%3$s</string>
+    <string name="cannot_write" formatted="true">Impossible d\'écrire %1$s</string>
+    <string name="cannot_read" formatted="true">Impossible de lire %1$s</string>
+    <string name="no_vulkan">pas de Vulkan</string>
+    <string name="gpu_unsupported" formatted="true">La puce graphique de cet appareil ne peut pas faire tourner le jeu, désolé.\n\nSur Android, Zero Hour a besoin d\'un pilote graphique Vulkan 1.1 ou d\'une puce Qualcomm Snapdragon (Adreno). Cet appareil %1$s a %2$s.\n\nLes versions PC (Linux, Windows) fonctionnent sur vos autres appareils.</string>
+</resources>

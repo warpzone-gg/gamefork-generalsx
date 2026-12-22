@@ -1,0 +1,11 @@
+{
+  "name": "more-starting-cash",
+  "version": "1.0.0",
+  "title": "More starting cash",
+  "category": "mod",
+  "game_version": ">=0.9",
+  "dependencies": [],
+  "license": "CC0-1.0",
+  "description": "Adds $100,000 and $250,000 to the starting cash choices of skirmish and multiplayer games. Everyone in a multiplayer game needs it.",
+  "tags": ["gameplay", "skirmish"]
+}

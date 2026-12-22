@@ -51,10 +51,33 @@ typedef struct {
 // LEGACY_TILE_PIXEL_EXTENT (see WorldHeightMap.cpp) is the pre-patch 64px grid cell
 // size that unmodified base/custom-map TGAs are still packed in; the loader detects
 // and nearest-neighbor upscales those on read so they keep working unmodified.
+// Warpzone: Android keeps the retail 64px tiles (WZ_TERRAIN_TILE_64). The game's own tile
+// TGAs are all 64px, so 256px tiles only hold 4x4 nearest-neighbour copies of each pixel:
+// 16x the memory (an 8192x4096 atlas, 84 MB of GPU memory plus ~100 MB of tile data) for
+// no extra detail, which a 4 GB phone pays for with swapping and present stalls.
+#if defined(__ANDROID__) && !defined(WZ_TERRAIN_TILE_64)
+#define WZ_TERRAIN_TILE_64 1
+#endif
+#ifdef WZ_TERRAIN_TILE_64
+#define TILE_PIXEL_EXTENT 64
+#else
 #define TILE_PIXEL_EXTENT 256
+#endif
 #define TILE_BYTES_PER_PIXEL 4
 #define DATA_LEN_BYTES TILE_PIXEL_EXTENT*TILE_PIXEL_EXTENT*TILE_BYTES_PER_PIXEL
 #define DATA_LEN_PIXELS TILE_PIXEL_EXTENT*TILE_PIXEL_EXTENT
+#ifdef WZ_TERRAIN_TILE_64
+// the retail chain 32/16/8/4/2/1; the last two levels stay 1x1 (updateMips skips them)
+#define TILE_PIXEL_EXTENT_MIP1 32
+#define TILE_PIXEL_EXTENT_MIP2 16
+#define TILE_PIXEL_EXTENT_MIP3 8
+#define TILE_PIXEL_EXTENT_MIP4 4
+#define TILE_PIXEL_EXTENT_MIP5 2
+#define TILE_PIXEL_EXTENT_MIP6 1
+#define TILE_PIXEL_EXTENT_MIP7 1
+#define TILE_PIXEL_EXTENT_MIP8 1
+#define TEXTURE_WIDTH 2048
+#else
 #define TILE_PIXEL_EXTENT_MIP1 128
 #define TILE_PIXEL_EXTENT_MIP2 64
 #define TILE_PIXEL_EXTENT_MIP3 32
@@ -64,6 +87,7 @@ typedef struct {
 #define TILE_PIXEL_EXTENT_MIP7 2
 #define TILE_PIXEL_EXTENT_MIP8 1
 #define TEXTURE_WIDTH 8192 // GeneralsX @feature mrkinglollipop 11/07/2026 Bumps atlas TEXTURE_WIDTH 2048->8192 (was 2048). MoltenVK/Metal cap is 16384.
+#endif
 
 /** This class holds the bitmap data from the .tga texture files.  It is used to
 create the D3D texture in the game and 3d windows, and to create DIB data for the

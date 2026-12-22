@@ -601,7 +601,8 @@ private:
 	void drawNetworkLatency(Int &x, Int &y);
 	void drawRenderFps(Int &x, Int &y);
 	void drawSystemTime(Int &x, Int &y);
-	void drawGameTime();
+	void drawGameTime(Int &x, Int &y);
+	Int hudWidth() const;
 	void drawPlayerInfoList();
 
 public:

@@ -1716,6 +1716,27 @@ Bool ConnectionManager::allCommandsReady(UnsignedInt frame, Bool justTesting /* 
 		}
 	}
 
+	// Warpzone: say once which player holds up a frame for more than 5 seconds (stall diagnosis).
+	if (!retval && !justTesting) {
+		static UnsignedInt s_stallFrame = 0;
+		static Int64 s_stallSince = 0;
+		static Bool s_stallReported = FALSE;
+		const Int64 now = (Int64)timeGetTime();
+		if (frame != s_stallFrame) {
+			s_stallFrame = frame;
+			s_stallSince = now;
+			s_stallReported = FALSE;
+		} else if (!s_stallReported && now - s_stallSince > 5000) {
+			s_stallReported = TRUE;
+			for (Int j = 0; j < MAX_SLOTS; ++j) {
+				if (m_frameData[j] != nullptr && m_frameData[j]->getIsQuitting() == FALSE) {
+					fprintf(stderr, "Network stall: frame %u slot %d%s: %u of %u commands\n", frame, j, j == m_localSlot ? " (local)" : "",
+						m_frameData[j]->getCommandCount(frame), m_frameData[j]->getFrameCommandCount(frame));
+				}
+			}
+		}
+	}
+
 	if (frameRetVal == FRAMEDATA_RESEND) {
 		// this frame's data is really screwed up, we need to clean it out so it can be resent to us.
 		for (i = 0; i < MAX_SLOTS; ++i) {
@@ -1729,6 +1750,13 @@ Bool ConnectionManager::allCommandsReady(UnsignedInt frame, Bool justTesting /* 
 		m_disconnectManager->allCommandsReady(TheGameLogic->getFrame(), this);
 		retval = m_disconnectManager->allowedToContinue(); // allow the disconnect manager to keep us on this frame
 																											// in case we are waiting for a new packet router or something.
+		if (!retval) {
+			static UnsignedInt s_heldFrame = 0;
+			if (s_heldFrame != frame) {
+				s_heldFrame = frame;
+				fprintf(stderr, "Network: the disconnect manager holds frame %u\n", frame);
+			}
+		}
 	}
 
 	return retval;
@@ -2593,4 +2621,102 @@ void ConnectionManager::requestFrameDataResend(Int playerID, UnsignedInt frame) 
 	}
 
 	msg->detach();
+}
+
+// ------------------------------------------------------------------------------------------------
+// Warpzone: rejoining a running game
+// ------------------------------------------------------------------------------------------------
+
+/** Rebuild the packet router fallback plan: the connected slots in slot order (as parseUserList does). */
+static void rebuildFallbackPlan(UnsignedInt *fallback, Connection **connections, Int localSlot)
+{
+	Int n = 0;
+	for (Int i = 0; i < MAX_SLOTS; ++i) {
+		if (i == localSlot || (connections[i] != nullptr && !connections[i]->isQuitting())) {
+			fallback[n++] = i;
+		}
+	}
+	for (; n < MAX_SLOTS; ++n) {
+		fallback[n] = -1;
+	}
+}
+
+void ConnectionManager::readdPlayer(Int slot, UnsignedInt ip, UnsignedInt zeroFrom, UnsignedInt zeroTo, UnsignedInt graceMs)
+{
+	if (slot < 0 || slot >= MAX_SLOTS || slot == m_localSlot || TheGameInfo == nullptr) {
+		return;
+	}
+	GameSlot *gSlot = TheGameInfo->getSlot(slot);
+	if (gSlot == nullptr) {
+		return;
+	}
+	gSlot->setIP(ip);
+	gSlot->markAsReconnected();
+
+	deleteInstance(m_connections[slot]);
+	m_connections[slot] = newInstance(Connection)();
+	m_connections[slot]->init();
+	m_connections[slot]->attachTransport(m_transport);
+	m_connections[slot]->setUser(newInstance(User)(gSlot->getName(), ip, gSlot->getPort()));
+
+	deleteInstance(m_frameData[slot]);
+	m_frameData[slot] = newInstance(FrameDataManager)(FALSE);
+	m_frameData[slot]->init();
+	m_frameData[slot]->reset();
+	if (zeroTo > zeroFrom) {
+		m_frameData[slot]->zeroFrames(zeroFrom, zeroTo - zeroFrom);
+	}
+
+	rebuildFallbackPlan(m_packetRouterFallback, m_connections, m_localSlot);
+	m_disconnectManager->playerRejoined(slot, this, graceMs);
+	PopulateInGameDiplomacyPopup();
+	DEBUG_LOG(("ConnectionManager::readdPlayer - slot %d back at %X, frames %d..%d empty", slot, ip, zeroFrom, zeroTo));
+}
+
+void ConnectionManager::applyRejoinSnapshot(Int packetRouterSlot, UnsignedInt connectedMask)
+{
+	for (Int i = 0; i < MAX_SLOTS; ++i) {
+		if (i == m_localSlot || (connectedMask & (1 << i))) {
+			continue;
+		}
+		deleteInstance(m_connections[i]);
+		m_connections[i] = nullptr;
+		deleteInstance(m_frameData[i]);
+		m_frameData[i] = nullptr;
+		if (TheGameInfo && TheGameInfo->getSlot(i) && TheGameInfo->getSlot(i)->isHuman()) {
+			TheGameInfo->getSlot(i)->markAsDisconnected();
+		}
+	}
+	rebuildFallbackPlan(m_packetRouterFallback, m_connections, m_localSlot);
+	if (packetRouterSlot >= 0 && packetRouterSlot < MAX_SLOTS) {
+		m_packetRouterSlot = packetRouterSlot;
+	}
+}
+
+void ConnectionManager::clearStaleFrames(UnsignedInt fromFrame, UnsignedInt toFrame)
+{
+	for (Int i = 0; i < MAX_SLOTS; ++i) {
+		if (i == m_localSlot || m_frameData[i] == nullptr) {
+			continue;
+		}
+		for (UnsignedInt f = fromFrame; f < toFrame; ++f) {
+			m_frameData[i]->resetFrame(f, FALSE);
+		}
+	}
+}
+
+void ConnectionManager::sendDisconnectKeepAlive()
+{
+	m_disconnectManager->sendKeepAliveNow(this);
+}
+
+UnsignedInt ConnectionManager::getConnectedMask()
+{
+	UnsignedInt mask = 0;
+	for (Int i = 0; i < MAX_SLOTS; ++i) {
+		if (isPlayerConnected(i)) {
+			mask |= (1 << i);
+		}
+	}
+	return mask;
 }

@@ -714,6 +714,9 @@ void DX8Caps::Check_Texture_Format_Support(WW3DFormat display_format,const D3DCA
 		for (unsigned i=0;i<WW3D_FORMAT_COUNT;++i) {
 			SupportTextureFormat[i]=false;
 		}
+#if !defined(_WIN32)
+		fprintf(stderr, "DX8Caps: display format unknown, no texture formats\n");
+#endif
 		return;
 	}
 	D3DFORMAT d3d_display_format=WW3DFormat_To_D3DFormat(display_format);
@@ -738,6 +741,13 @@ void DX8Caps::Check_Texture_Format_Support(WW3DFormat display_format,const D3DCA
 			}
 		}
 	}
+#if !defined(_WIN32)
+	// Warpzone: one line per caps query, so device logs show what the renderer offers
+	fprintf(stderr, "DX8Caps: display %d textures A8R8G8B8 %d X8R8G8B8 %d A4R4G4B4 %d A1R5G5B5 %d R5G6B5 %d DXT1 %d DXT5 %d\n",
+		(int)d3d_display_format, SupportTextureFormat[WW3D_FORMAT_A8R8G8B8], SupportTextureFormat[WW3D_FORMAT_X8R8G8B8],
+		SupportTextureFormat[WW3D_FORMAT_A4R4G4B4], SupportTextureFormat[WW3D_FORMAT_A1R5G5B5],
+		SupportTextureFormat[WW3D_FORMAT_R5G6B5], SupportTextureFormat[WW3D_FORMAT_DXT1], SupportTextureFormat[WW3D_FORMAT_DXT5]);
+#endif
 }
 
 void DX8Caps::Check_Render_To_Texture_Support(WW3DFormat display_format,const D3DCAPS8& caps)

@@ -61,6 +61,7 @@ public:
 	virtual void setVisibility(Bool visible);
 	virtual void loseFocus();
 	virtual void regainFocus();
+	virtual void warpOsPointer(Int x, Int y) override;	///< Warpzone: gamepad cursor
 
 	// SDL3-specific methods
 	// Fighter19 pattern: addSDLEvent() accepts raw SDL_Event directly
@@ -72,6 +73,11 @@ public:
 	void addSDL3MouseButtonEvent(const SDL_MouseButtonEvent& event);
 	void addSDL3MouseWheelEvent(const SDL_MouseWheelEvent& event);
 
+	// Scale raw SDL window coordinates to game internal resolution
+	// GeneralsX @bugfix felipebraz 20/02/2026 Port fighter19 coordinate scaling fix
+	// (public for the touch camera, Warpzone)
+	static void scaleMouseCoordinates(float rawX, float rawY, Uint32 windowID, int& scaledX, int& scaledY);
+
 protected:
 	virtual void capture(void);
 	virtual void releaseCapture(void);
@@ -81,10 +87,6 @@ private:
 	// Event translation from SDL_Event (raw format)
 	// GeneralsX @refactor felipebraz 16/02/2026 Unified translation method
 	void translateEvent(UnsignedInt eventIndex, MouseIO *result);
-
-	// Scale raw SDL window coordinates to game internal resolution
-	// GeneralsX @bugfix felipebraz 20/02/2026 Port fighter19 coordinate scaling fix
-	static void scaleMouseCoordinates(float rawX, float rawY, Uint32 windowID, int& scaledX, int& scaledY);
 
 	// Load cursor from ANI file (fighter19 pattern)
 	// GeneralsX @bugfix BenderAI 22/02/2026 Port fighter19 cursor loading

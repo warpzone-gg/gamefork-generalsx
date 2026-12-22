@@ -32,6 +32,7 @@
 
 #include "Common/ArchiveFileSystem.h"
 #include "Common/CommandLine.h"
+#include "Common/BotMatch.h"
 #include "Common/CRCDebug.h"
 #include "Common/LocalFileSystem.h"
 #include "Common/version.h"
@@ -446,6 +447,28 @@ Int parseReplay(char *args[], int num)
 	}
 	return 1;
 }
+
+// Warpzone: headless AI-vs-AI bot matches (Common/BotMatch.h)
+Int parseBotMatch(char *args[], int num)
+{
+	if (num > 1)
+	{
+		BotMatch::setMap(args[1]);
+		TheWritableGlobalData->m_playIntro = FALSE;
+		TheWritableGlobalData->m_playSizzle = FALSE;
+		TheWritableGlobalData->m_shellMapOn = FALSE;
+		rts::ClientInstance::setMultiInstance(TRUE);
+		rts::ClientInstance::skipPrimaryInstance();
+		return 2;
+	}
+	return 1;
+}
+Int parseBotPlayers(char *args[], int num) { if (num > 1) { BotMatch::setPlayers(args[1]); return 2; } return 1; }
+Int parseBotSeed(char *args[], int num) { if (num > 1) { BotMatch::setSeed(atoi(args[1])); return 2; } return 1; }
+Int parseBotMinutes(char *args[], int num) { if (num > 1) { BotMatch::setMinutes(atoi(args[1])); return 2; } return 1; }
+Int parseBotOut(char *args[], int num) { if (num > 1) { BotMatch::setOut(args[1]); return 2; } return 1; }
+Int parseBotReplay(char *args[], int num) { if (num > 1) { BotMatch::setReplay(args[1]); return 2; } return 1; }
+Int parseBotCash(char *args[], int num) { if (num > 1) { BotMatch::setCash(atoi(args[1])); return 2; } return 1; }
 
 Int parseJobs(char *args[], int num)
 {
@@ -1197,6 +1220,15 @@ static CommandLineParam paramsForStartup[] =
 	// (If you have 4 cores, call it with -jobs 4)
 	// If you do not call this, all replays will be simulated in sequence in the same process.
 	{ "-jobs", parseJobs },
+
+	// Warpzone: headless AI-vs-AI bot matches, see Common/BotMatch.h
+	{ "-botMatch", parseBotMatch },
+	{ "-botPlayers", parseBotPlayers },
+	{ "-botSeed", parseBotSeed },
+	{ "-botMinutes", parseBotMinutes },
+	{ "-botOut", parseBotOut },
+	{ "-botCash", parseBotCash },
+	{ "-botReplay", parseBotReplay },
 
 	// TheSuperHackers @feature CryoTheRenegade 14/08/2026
 	// Use the current working directory as provided by the OS, or an explicit path.

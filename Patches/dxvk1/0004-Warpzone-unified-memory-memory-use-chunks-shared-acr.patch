@@ -1,0 +1,656 @@
+From c625c1dfa2c1ec01baeee2adad111d162ad052a7 Mon Sep 17 00:00:00 2001
+From: warpzone <warpzone@localhost>
+Date: Mon, 30 Nov 2026 06:41:04 +0000
+Subject: [PATCH] Warpzone: unified-memory memory use (chunks shared across
+ flags, background chunk allocation, managed texture copies dropped after
+ upload, DXT1 to A1R5G5B5), lock without CS sync for buffers the GPU never
+ saw, texture memory and call hitch logging
+
+---
+ src/d3d9/d3d9_bc_decode.h        |  29 +++++++++
+ src/d3d9/d3d9_common_texture.cpp |  29 +++++++++
+ src/d3d9/d3d9_common_texture.h   |  43 +++++++++++++
+ src/d3d9/d3d9_device.cpp         |  57 +++++++++++++----
+ src/d3d9/d3d9_format.cpp         |  15 ++++-
+ src/d3d9/d3d9_format.h           |   1 +
+ src/d3d9/d3d9_wzprof.h           |  56 +++++++++++++++++
+ src/dxvk/dxvk_memory.cpp         | 102 +++++++++++++++++++++++++++++--
+ src/dxvk/dxvk_memory.h           |  16 +++++
+ 9 files changed, 328 insertions(+), 20 deletions(-)
+
+diff --git a/src/d3d9/d3d9_bc_decode.h b/src/d3d9/d3d9_bc_decode.h
+index c0df7e8b..0068e2a5 100644
+--- a/src/d3d9/d3d9_bc_decode.h
++++ b/src/d3d9/d3d9_bc_decode.h
+@@ -172,4 +172,33 @@ namespace dxvk {
+     }
+   }
+ 
++  // Warpzone: BC1 (DXT1) straight to A1R5G5B5 (VK_FORMAT_A1R5G5B5_UNORM_PACK16: A in bit 15,
++  // then 5:5:5 R, G, B), half the memory of RGBA8
++  inline void DecodeBC1ToA1R5G5B5(const uint8_t* src, size_t srcPitch,
++                                  uint8_t* dst, size_t dstPitch,
++                                  uint32_t width, uint32_t height) {
++    const uint32_t blocksX = (width  + 3) / 4;
++    const uint32_t blocksY = (height + 3) / 4;
++
++    for (uint32_t byIdx = 0; byIdx < blocksY; byIdx++) {
++      const uint8_t* rowSrc = src + size_t(byIdx) * srcPitch;
++      for (uint32_t bxIdx = 0; bxIdx < blocksX; bxIdx++) {
++        uint8_t texels[16][4];
++        bcdec::DecodeColorBlock(rowSrc + size_t(bxIdx) * 8, texels, /*allowPunchThrough*/ true);
++
++        for (uint32_t ty = 0; ty < 4; ty++) {
++          uint32_t py = byIdx * 4 + ty;
++          if (py >= height) break;
++          uint16_t* row = reinterpret_cast<uint16_t*>(dst + size_t(py) * dstPitch) + bxIdx * 4;
++          for (uint32_t tx = 0; tx < 4; tx++) {
++            if (bxIdx * 4 + tx >= width) break;
++            const uint8_t* c = texels[ty * 4 + tx];
++            row[tx] = uint16_t((c[3] >= 128 ? 0x8000u : 0u)
++                    | (uint32_t(c[0] >> 3) << 10) | (uint32_t(c[1] >> 3) << 5) | uint32_t(c[2] >> 3));
++          }
++        }
++      }
++    }
++  }
++
+ }
+diff --git a/src/d3d9/d3d9_common_texture.cpp b/src/d3d9/d3d9_common_texture.cpp
+index 51fe6573..cfccef93 100644
+--- a/src/d3d9/d3d9_common_texture.cpp
++++ b/src/d3d9/d3d9_common_texture.cpp
+@@ -5,6 +5,8 @@
+ 
+ #include <algorithm>
+ 
++#include "d3d9_wzprof.h"
++
+ namespace dxvk {
+ 
+   D3D9CommonTexture::D3D9CommonTexture(
+@@ -54,6 +56,17 @@ namespace dxvk {
+ 
+       CreateSampleView(0);
+ 
++      if (wzmem::enabled()) {
++        m_wzImgKind = IsCpuBcConversionFormat(m_mapping.ConversionFormatInfo.FormatType) ? wzmem::ImgBcDecoded
++          : imageFormatInfo(m_image->info().format)->elementSize == 2 ? wzmem::Img16
++          : imageFormatInfo(m_image->info().format)->elementSize == 4 ? wzmem::Img32 : wzmem::ImgOther;
++        m_wzImgBytes = m_image->memSize();
++        wzmem::add(wzmem::Kind(m_wzImgKind), m_wzImgBytes);
++        if (m_wzImgBytes >= (2 << 20))
++          Logger::warn(str::format("[texmem] big texture ", m_desc.Width, "x", m_desc.Height, " levels ", m_desc.MipLevels,
++            " format ", m_desc.Format, " pool ", m_desc.Pool, " usage ", std::hex, m_desc.Usage, std::dec, " ", m_wzImgBytes >> 10, " KiB"));
++      }
++
+       if (!IsManaged()) {
+         m_size = m_image->memSize();
+         if (!m_device->ChangeReportedMemory(-m_size))
+@@ -66,12 +79,26 @@ namespace dxvk {
+ 
+     m_exposedMipLevels = m_desc.MipLevels;
+ 
++    if (IsManaged() && !IsDynamic() && m_mapMode == D3D9_COMMON_TEXTURE_MAP_MODE_BACKED
++     && !IsCpuBcConversionFormat(m_mapping.ConversionFormatInfo.FormatType)
++     && !(m_desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_AUTOGENMIPMAP))) {
++      static const std::string env = env::getEnvVar("DXVK_WZ_EVICT");
++      static const bool uma = m_device->GetDXVKDevice()->adapter()->isUnifiedMemoryArchitecture();
++      m_wzEvict = env == "1" || (env != "0" && uma);
++    }
++
+     if (m_desc.Usage & D3DUSAGE_AUTOGENMIPMAP)
+       m_exposedMipLevels = 1;
+   }
+ 
+ 
+   D3D9CommonTexture::~D3D9CommonTexture() {
++    if (wzmem::enabled()) {
++      wzmem::add(wzmem::Kind(m_wzImgKind), -m_wzImgBytes);
++      for (uint32_t i = 0; i < m_buffers.size(); i++)
++        if (m_buffers[i] != nullptr)
++          wzmem::add(IsManaged() ? wzmem::BufManaged : wzmem::BufOther, -int64_t(m_buffers[i]->info().size));
++    }
+     if (m_size != 0)
+       m_device->ChangeReportedMemory(m_size);
+   }
+@@ -177,6 +204,8 @@ namespace dxvk {
+                                   | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+ 
+     m_buffers[Subresource] = m_device->GetDXVKDevice()->createBuffer(info, memType);
++    m_wzGpuRead.set(Subresource, false);
++    wzmem::add(IsManaged() ? wzmem::BufManaged : wzmem::BufOther, int64_t(info.size));
+     m_mappedSlices[Subresource] = m_buffers[Subresource]->getSliceHandle();
+ 
+     return true;
+diff --git a/src/d3d9/d3d9_common_texture.h b/src/d3d9/d3d9_common_texture.h
+index 3a6ac45e..36b157f6 100644
+--- a/src/d3d9/d3d9_common_texture.h
++++ b/src/d3d9/d3d9_common_texture.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include "d3d9_wzprof.h"
++
+ #include "d3d9_format.h"
+ #include "d3d9_util.h"
+ #include "d3d9_caps.h"
+@@ -229,7 +231,41 @@ namespace dxvk {
+      * \brief Destroys a buffer
+      * Destroys mapping and staging buffers for a given subresource
+      */
++    /**
++     * \brief Warpzone: a managed texture drops its CPU-side copy once uploaded
++     *
++     * On unified-memory GPUs (Mali) that copy is a second full copy in the same RAM.
++     * Not for DXT decoded on the CPU (the image cannot give the blocks back) nor for
++     * dynamic textures. Such textures upload at unlock (not deferred to the draw), and
++     * one that gets locked again after its copy was dropped reads it back from the
++     * image once and keeps its copies from then on.
++     * DXVK_WZ_EVICT=1/0 forces it on/off (default: on with unified memory).
++     */
++    bool WzEvictManaged() const {
++      return m_wzEvict;
++    }
++
++    bool WzKeepsBuffer() const {
++      return m_wzKeep;
++    }
++
++    void WzKeepBuffer() {
++      m_wzKeep = true;
++    }
++
++    // Warpzone: whether the GPU may still read that subresource's mapping buffer (a copy
++    // straight from it or a discard). Locking a buffer the GPU never saw needs no wait,
++    // and above all no SynchronizeCsThread behind a slow present.
++    void SetWzGpuRead(UINT Subresource, bool read) { m_wzGpuRead.set(Subresource, read); }
++    bool GetWzGpuRead(UINT Subresource) const { return m_wzGpuRead.get(Subresource); }
++
++    // whether the current lock of that subresource ran with eviction (upload at unlock)
++    void SetWzEvictLocked(UINT Subresource, bool evict) { m_wzEvictLocked.set(Subresource, evict); }
++    bool GetWzEvictLocked(UINT Subresource) const { return m_wzEvictLocked.get(Subresource); }
++
+     void DestroyBufferSubresource(UINT Subresource) {
++      if (m_buffers[Subresource] != nullptr && wzmem::enabled())
++        wzmem::add(IsManaged() ? wzmem::BufManaged : wzmem::BufOther, -int64_t(m_buffers[Subresource]->info().size));
+       m_buffers[Subresource] = nullptr;
+       SetWrittenByGPU(Subresource, true);
+     }
+@@ -435,6 +471,13 @@ namespace dxvk {
+     Rc<DxvkImage>                 m_resolveImage;
+     D3D9SubresourceArray<
+       Rc<DxvkBuffer>>             m_buffers;
++
++    D3D9SubresourceBitset         m_wzEvictLocked = { };
++    D3D9SubresourceBitset         m_wzGpuRead = { };
++    bool                          m_wzEvict    = false;
++    bool                          m_wzKeep     = false;
++    int                           m_wzImgKind  = 0;
++    int64_t                       m_wzImgBytes = 0;
+     D3D9SubresourceArray<
+       DxvkBufferSliceHandle>      m_mappedSlices;
+ 
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index a68e6351..83ceb715 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -388,6 +388,7 @@ namespace dxvk {
+           D3DPOOL             Pool,
+           IDirect3DTexture9** ppTexture,
+           HANDLE*             pSharedHandle) {
++    wzprof::HitchScope wzHitch("CreateTexture");
+     InitReturnPtr(ppTexture);
+ 
+     if (unlikely(ppTexture == nullptr))
+@@ -4135,6 +4136,7 @@ namespace dxvk {
+       const D3DBOX*                 pBox,
+             DWORD                   Flags) {
+     wzprof::Scope wzProf(wzprof::LockImage);
++    wzprof::HitchScope wzHitch("LockImage");
+     D3D9DeviceLock lock = LockDevice();
+ 
+     UINT Subresource = pResource->CalcSubresource(Face, MipLevel);
+@@ -4210,6 +4212,24 @@ namespace dxvk {
+     // We are also always dirty if we are a render target,
+     // a depth stencil, or auto generate mipmaps.
+     bool wasWrittenByGPU = pResource->WasWrittenByGPU(Subresource) || renderable;
++
++    // Warpzone: per-texture eviction of the managed copy (see WzEvictManaged). A level
++    // whose copy was dropped reads it back from the image (once: the texture keeps its
++    // copies from then on and goes the normal managed way, deferred upload, no waits).
++    const bool wzReadback = managed && pResource->WzEvictManaged() && wasWrittenByGPU;
++    if (unlikely(wzReadback && !pResource->WzKeepsBuffer())) {
++      pResource->WzKeepBuffer();
++      static const bool texLog = env::getEnvVar("DXVK_WZ_TEXLOG") == "1";
++      if (texLog)
++        Logger::warn(str::format("[texmem] readback of an evicted managed texture ", desc.Width, "x", desc.Height,
++          " format ", desc.Format, " level ", MipLevel));
++    }
++    // Warpzone: neither written nor read by the GPU since this buffer was made: no wait
++    const bool wzGpuIdle = !wasWrittenByGPU && !pResource->GetWzGpuRead(Subresource);
++
++    const bool evictManaged = m_d3d9Options.evictManagedOnUnlock
++      || (pResource->WzEvictManaged() && !pResource->WzKeepsBuffer());
++    pResource->SetWzEvictLocked(Subresource, managed && evictManaged);
+     pResource->SetWrittenByGPU(Subresource, false);
+ 
+     DxvkBufferSliceHandle physSlice;
+@@ -4225,8 +4245,9 @@ namespace dxvk {
+       ] (DxvkContext* ctx) {
+         ctx->invalidateBuffer(cImageBuffer, cBufferSlice);
+       });
++      pResource->SetWzGpuRead(Subresource, true);
+     }
+-    else if ((managed && !m_d3d9Options.evictManagedOnUnlock) || scratch || systemmem) {
++    else if ((managed && !evictManaged && !wzReadback) || scratch || systemmem) {
+       // Managed and scratch resources
+       // are meant to be able to provide readback without waiting.
+       // We always keep a copy of them in system memory for this reason.
+@@ -4244,7 +4265,7 @@ namespace dxvk {
+       if (alloced) {
+         std::memset(physSlice.mapPtr, 0, physSlice.length);
+       }
+-      else if (!skipWait) {
++      else if (!skipWait && !wzGpuIdle) {
+         if (!(Flags & D3DLOCK_DONOTWAIT) && !WaitForResource(mappedBuffer, D3DLOCK_DONOTWAIT))
+           pResource->EnableStagingBufferUploads(Subresource);
+ 
+@@ -4327,7 +4348,7 @@ namespace dxvk {
+           });
+         }
+ 
+-        if (!WaitForResource(mappedBuffer, Flags))
++        if (!wzGpuIdle && !WaitForResource(mappedBuffer, Flags))
+           return D3DERR_WASSTILLDRAWING;
+       } else {
+         // If we are a new alloc, and we weren't written by the GPU
+@@ -4355,7 +4376,7 @@ namespace dxvk {
+     pResource->SetLocked(Subresource, true);
+ 
+     const bool noDirtyUpdate = Flags & D3DLOCK_NO_DIRTY_UPDATE;
+-    if (likely((pResource->IsManaged() && m_d3d9Options.evictManagedOnUnlock)
++    if (likely((pResource->IsManaged() && evictManaged)
+       || ((desc.Pool == D3DPOOL_DEFAULT || !noDirtyUpdate) && !readOnly))) {
+       if (pBox && MipLevel != 0) {
+         D3DBOX scaledBox = *pBox;
+@@ -4371,7 +4392,7 @@ namespace dxvk {
+       }
+     }
+ 
+-    if (managed && !m_d3d9Options.evictManagedOnUnlock && !readOnly) {
++    if (managed && !evictManaged && !readOnly) {
+       pResource->SetNeedsUpload(Subresource, true);
+ 
+       for (uint32_t i : bit::BitMask(m_activeTextures)) {
+@@ -4405,6 +4426,7 @@ namespace dxvk {
+         UINT                    Face,
+         UINT                    MipLevel) {
+     wzprof::Scope wzProf(wzprof::UnlockImage);
++    wzprof::HitchScope wzHitch("UnlockImage");
+     D3D9DeviceLock lock = LockDevice();
+ 
+     UINT Subresource = pResource->CalcSubresource(Face, MipLevel);
+@@ -4420,7 +4442,7 @@ namespace dxvk {
+     const D3DBOX& box = pResource->GetDirtyBox(Face);
+     bool shouldFlush  = pResource->GetMapMode() == D3D9_COMMON_TEXTURE_MAP_MODE_BACKED;
+          shouldFlush &= box.Left < box.Right && box.Top < box.Bottom && box.Front < box.Back;
+-         shouldFlush &= !pResource->IsManaged() || m_d3d9Options.evictManagedOnUnlock;
++         shouldFlush &= !pResource->IsManaged() || m_d3d9Options.evictManagedOnUnlock || pResource->GetWzEvictLocked(Subresource);
+ 
+     if (shouldFlush) {
+         this->FlushImage(pResource, Subresource);
+@@ -4432,7 +4454,8 @@ namespace dxvk {
+     // and we aren't managed (for sysmem copy.)
+     bool shouldToss  = pResource->GetMapMode() == D3D9_COMMON_TEXTURE_MAP_MODE_BACKED;
+          shouldToss &= !pResource->IsDynamic();
+-         shouldToss &= !pResource->IsManaged() || m_d3d9Options.evictManagedOnUnlock;
++         shouldToss &= !pResource->IsManaged() || m_d3d9Options.evictManagedOnUnlock
++                    || (pResource->GetWzEvictLocked(Subresource) && !pResource->WzKeepsBuffer());
+ 
+     if (shouldToss) {
+       pResource->DestroyBufferSubresource(Subresource);
+@@ -4460,12 +4483,21 @@ namespace dxvk {
+                     : mapping.ConversionFormatInfo.FormatType == D3D9ConversionFormat_BC2 ? D3D9BcFormat::Bc2
+                     : D3D9BcFormat::Bc3;
+ 
+-    D3D9BufferSlice slice = AllocTempBuffer<false>(VkDeviceSize(extent.width) * extent.height * 4u);
++    const bool to16 = image->info().format == VK_FORMAT_A1R5G5B5_UNORM_PACK16;
++    const uint32_t texelSize = to16 ? 2u : 4u;
++    D3D9BufferSlice slice = AllocTempBuffer<false>(VkDeviceSize(extent.width) * extent.height * texelSize);
+ 
+-    DecodeBCToRGBA8(bc,
+-      reinterpret_cast<const uint8_t*>(pSrcBlocks), srcPitch,
+-      reinterpret_cast<uint8_t*>(slice.mapPtr), size_t(extent.width) * 4u,
+-      extent.width, extent.height);
++    if (to16) {
++      DecodeBC1ToA1R5G5B5(
++        reinterpret_cast<const uint8_t*>(pSrcBlocks), srcPitch,
++        reinterpret_cast<uint8_t*>(slice.mapPtr), size_t(extent.width) * texelSize,
++        extent.width, extent.height);
++    } else {
++      DecodeBCToRGBA8(bc,
++        reinterpret_cast<const uint8_t*>(pSrcBlocks), srcPitch,
++        reinterpret_cast<uint8_t*>(slice.mapPtr), size_t(extent.width) * texelSize,
++        extent.width, extent.height);
++    }
+ 
+     VkImageSubresourceLayers dstLayers = { VK_IMAGE_ASPECT_COLOR_BIT, subresource.mipLevel, subresource.arrayLayer, 1 };
+ 
+@@ -4555,6 +4587,7 @@ namespace dxvk {
+       } else {
+         copySrcSlice = DxvkBufferSlice(pResource->GetBuffer(Subresource), copySrcOffset, srcSlice.length);
+         rowAlignment = pitch; // row alignment can act as the pitch parameter
++        pResource->SetWzGpuRead(Subresource, true);
+       }
+ 
+       EmitCs([
+diff --git a/src/d3d9/d3d9_format.cpp b/src/d3d9/d3d9_format.cpp
+index 9bd172d4..8f7422ff 100644
+--- a/src/d3d9/d3d9_format.cpp
++++ b/src/d3d9/d3d9_format.cpp
+@@ -442,6 +442,16 @@ namespace dxvk {
+     if (!m_bcSupport)
+       Logger::info("D3D9: no BC texture support, DXT textures are decoded to RGBA8 on the CPU");
+ 
++    // Warpzone: DXT1 decodes to A1R5G5B5 (half of RGBA8; DXT1 colours are 5:6:5 with 1-bit
++    // alpha anyway, only green and the in-between colours lose a bit). DXVK_WZ_BC1_16=0: RGBA8.
++    if (!m_bcSupport && env::getEnvVar("DXVK_WZ_BC1_16") != "0") {
++      constexpr VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
++        | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
++      VkFormatProperties props = adapter->formatProperties(VK_FORMAT_A1R5G5B5_UNORM_PACK16);
++      m_bc1To16 = (props.optimalTilingFeatures & needed) == needed;
++      Logger::info(str::format("D3D9: DXT1 decoded to ", m_bc1To16 ? "A1R5G5B5" : "RGBA8"));
++    }
++
+     // AMD do not support 24-bit depth buffers on Vulkan,
+     // so we have to fall back to a 32-bit depth format.
+     m_d24s8Support = CheckImageFormatSupport(adapter, VK_FORMAT_D24_UNORM_S8_UINT,
+@@ -511,9 +521,10 @@ namespace dxvk {
+       // FormatColor stays the BC format: lock pitch and the mapping keep DXT blocks;
+       // the image itself is RGBA8 and gets the decoded texels.
+       if (bc != D3D9ConversionFormat_None) {
++        bool to16 = bc == D3D9ConversionFormat_BC1 && m_bc1To16;
+         mapping.ConversionFormatInfo.FormatType  = bc;
+-        mapping.ConversionFormatInfo.FormatColor = VK_FORMAT_R8G8B8A8_UNORM;
+-        mapping.ConversionFormatInfo.FormatSrgb  = VK_FORMAT_R8G8B8A8_SRGB;
++        mapping.ConversionFormatInfo.FormatColor = to16 ? VK_FORMAT_A1R5G5B5_UNORM_PACK16 : VK_FORMAT_R8G8B8A8_UNORM;
++        mapping.ConversionFormatInfo.FormatSrgb  = to16 ? VK_FORMAT_UNDEFINED : VK_FORMAT_R8G8B8A8_SRGB;
+         mapping.FormatSrgb = VK_FORMAT_UNDEFINED;
+       }
+     }
+diff --git a/src/d3d9/d3d9_format.h b/src/d3d9/d3d9_format.h
+index 74b76ebd..aa050e05 100644
+--- a/src/d3d9/d3d9_format.h
++++ b/src/d3d9/d3d9_format.h
+@@ -234,6 +234,7 @@ namespace dxvk {
+ 
+     bool m_dfSupport;
+     bool m_bcSupport;
++    bool m_bc1To16 = false;
+     bool m_x4r4g4b4Support;
+     bool m_d32supportFinal;
+   };
+diff --git a/src/d3d9/d3d9_wzprof.h b/src/d3d9/d3d9_wzprof.h
+index e127e21d..cdf8bf05 100644
+--- a/src/d3d9/d3d9_wzprof.h
++++ b/src/d3d9/d3d9_wzprof.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
++#include <atomic>
+ #include <chrono>
++#include <cstdlib>
+ 
+ #include "../util/log/log.h"
+ #include "../util/util_env.h"
+@@ -36,6 +38,26 @@ namespace dxvk::wzprof {
+     ~Scope() { if (s >= 0) { g_sum[s] += nowMs() - t0; g_calls[s]++; } }
+   };
+ 
++  /**
++   * \brief Warpzone: DXVK_WZ_HITCH=1 logs a front-end call that took more than 15 ms
++   */
++  inline bool hitchEnabled() {
++    static const bool on = env::getEnvVar("DXVK_WZ_HITCH") == "1";
++    return on;
++  }
++
++  struct HitchScope {
++    const char* name; double t0;
++    explicit HitchScope(const char* n) : name(n), t0(hitchEnabled() ? nowMs() : 0.0) { }
++    ~HitchScope() {
++      if (hitchEnabled()) {
++        double ms = nowMs() - t0;
++        if (ms > 15.0)
++          Logger::warn(str::format("[callhitch] ", name, " ", ms, " ms"));
++      }
++    }
++  };
++
+   inline double g_frameStart[Count];
+ 
+   // a present that took long: its parts
+@@ -64,3 +86,37 @@ namespace dxvk::wzprof {
+   }
+ 
+ }
++
++namespace dxvk::wzmem {
++
++  /**
++   * \brief Warpzone: texture memory tally (DXVK_WZ_TEXLOG=1): images by kind and the
++   * CPU-side mapping buffers, logged each time the total moves by 32 MB
++   */
++  enum Kind { ImgBcDecoded, Img16, Img32, ImgOther, BufManaged, BufOther, Count };
++  inline const char* g_names[Count] = { "imgBc", "img16", "img32", "imgOther", "bufManaged", "bufOther" };
++  inline std::atomic<int64_t> g_bytes[Count];
++  inline std::atomic<int64_t> g_lastLogged;
++
++  inline bool enabled() {
++    static const bool on = env::getEnvVar("DXVK_WZ_TEXLOG") == "1";
++    return on;
++  }
++
++  inline void add(Kind k, int64_t bytes) {
++    if (!enabled() || bytes == 0)
++      return;
++    g_bytes[k] += bytes;
++    int64_t total = 0;
++    for (int i = 0; i < Count; i++)
++      total += g_bytes[i];
++    int64_t last = g_lastLogged;
++    if (std::abs(total - last) < (32ll << 20) || !g_lastLogged.compare_exchange_strong(last, total))
++      return;
++    std::string line = str::format("[texmem] total ", total >> 20, " MB");
++    for (int i = 0; i < Count; i++)
++      line += str::format(" ", g_names[i], " ", g_bytes[i] >> 20);
++    Logger::warn(line);
++  }
++
++}
+diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
+index cba00ec5..94b581f3 100644
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -80,7 +80,11 @@ namespace dxvk {
+           float                 priority) {
+     // Property flags must be compatible. This could
+     // be refined a bit in the future if necessary.
+-    if (m_memory.memFlags != flags
++    // Warpzone: a chunk takes every request its memory type can serve (it is mapped
++    // whenever the type is host-visible, see tryAllocFromType): on unified-memory GPUs
++    // (Mali) all resources share one type, and chunks split by flags and priority
++    // left most of 8 x 128 MB allocated but unused
++    if ((m_memory.memFlags & flags) != flags
+      || m_memory.priority != priority)
+       return DxvkMemory();
+     
+@@ -158,6 +162,10 @@ namespace dxvk {
+     m_device          (device),
+     m_devProps        (device->adapter()->deviceProperties()),
+     m_memProps        (device->adapter()->memoryProperties()) {
++    { std::string env = env::getEnvVar("DXVK_WZ_PREALLOC");
++      m_preallocEnabled = env == "1" || (env != "0" && device->adapter()->isUnifiedMemoryArchitecture()
++        && !device->features().extMemoryPriority.memoryPriority); }
++
+     for (uint32_t i = 0; i < m_memProps.memoryHeapCount; i++) {
+       m_memHeaps[i].properties = m_memProps.memoryHeaps[i];
+       m_memHeaps[i].stats      = DxvkMemoryStats { 0, 0 };
+@@ -206,7 +214,73 @@ namespace dxvk {
+   
+   
+   DxvkMemoryAllocator::~DxvkMemoryAllocator() {
+-    
++    if (m_preallocThread.joinable())
++      m_preallocThread.join();
++  }
++
++
++  void DxvkMemoryAllocator::maybePreallocChunk(
++          DxvkMemoryType*       type,
++          VkMemoryPropertyFlags flags) {
++    // called with m_mutex held
++    if (!m_preallocEnabled || m_preallocBusy)
++      return;
++
++    const DxvkMemoryStats& stats = type->heap->stats;
++    if (stats.memoryAllocated - std::min(stats.memoryUsed, stats.memoryAllocated) >= (32u << 20))
++      return;
++
++    if (type->heap->budget && stats.memoryAllocated + type->chunkSize > type->heap->budget)
++      return;
++
++    if (m_preallocThread.joinable())
++      m_preallocThread.join();
++
++    m_preallocBusy = true;
++    m_preallocThread = dxvk::thread([this, type, flags] { preallocChunk(type, flags); });
++  }
++
++
++  void DxvkMemoryAllocator::preallocChunk(
++          DxvkMemoryType*       type,
++          VkMemoryPropertyFlags flags) {
++    auto t0 = dxvk::high_resolution_clock::now();
++
++    DxvkDeviceMemory devMem;
++    devMem.memSize  = type->chunkSize;
++    devMem.memFlags = flags;
++    devMem.priority = 0.0f;
++
++    VkMemoryAllocateInfo info;
++    info.sType            = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
++    info.pNext            = nullptr;
++    info.allocationSize   = devMem.memSize;
++    info.memoryTypeIndex  = type->memTypeId;
++
++    bool ok = m_vkd->vkAllocateMemory(m_vkd->device(), &info, nullptr, &devMem.memHandle) == VK_SUCCESS;
++
++    if (ok && (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
++     && m_vkd->vkMapMemory(m_vkd->device(), devMem.memHandle, 0, VK_WHOLE_SIZE, 0, &devMem.memPointer) != VK_SUCCESS) {
++      m_vkd->vkFreeMemory(m_vkd->device(), devMem.memHandle, nullptr);
++      ok = false;
++    }
++
++    double ms = std::chrono::duration<double, std::milli>(dxvk::high_resolution_clock::now() - t0).count();
++
++    std::lock_guard<dxvk::mutex> lock(m_mutex);
++    m_preallocBusy = false;
++
++    if (!ok)
++      return;
++
++    type->heap->stats.memoryAllocated += devMem.memSize;
++    m_device->adapter()->notifyHeapMemoryAlloc(type->heapId, devMem.memSize);
++    type->chunks.push_back(new DxvkMemoryChunk(this, type, devMem));
++
++    static const bool memLog = env::getEnvVar("DXVK_WZ_TEXLOG") == "1" || env::getEnvVar("DXVK_WZ_HITCH") == "1";
++    if (memLog)
++      Logger::warn(str::format("[vkmem] background chunk ", devMem.memSize >> 20, " MB type ", type->memTypeId, " in ", ms,
++        " ms, heap allocated ", type->heap->stats.memoryAllocated >> 20, " used ", type->heap->stats.memoryUsed >> 20, " MB"));
+   }
+   
+   
+@@ -301,7 +375,7 @@ namespace dxvk {
+     // Prevent unnecessary external host memory fragmentation
+     bool isDeviceLocal = (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+ 
+-    if (!isDeviceLocal)
++    if (!isDeviceLocal || !m_device->features().extMemoryPriority.memoryPriority)
+       priority = 0.0f;
+ 
+     DxvkMemory memory;
+@@ -318,22 +392,38 @@ namespace dxvk {
+       
+       if (!memory) {
+         DxvkDeviceMemory devMem;
+-        
++
++        // Warpzone: chunks of a host-visible type are always mapped and take all its flags
++        VkMemoryPropertyFlags chunkFlags = (type->memType.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
++          ? type->memType.propertyFlags : flags;
++
+         for (uint32_t i = 0; i < 6 && (type->chunkSize >> i) >= size && !devMem.memHandle; i++)
+-          devMem = tryAllocDeviceMemory(type, flags, type->chunkSize >> i, priority, nullptr);
++          devMem = tryAllocDeviceMemory(type, chunkFlags, type->chunkSize >> i, priority, nullptr);
+ 
+         if (devMem.memHandle) {
+           Rc<DxvkMemoryChunk> chunk = new DxvkMemoryChunk(this, type, devMem);
+           memory = chunk->alloc(flags, size, align, priority);
+ 
+           type->chunks.push_back(std::move(chunk));
++
++          // Warpzone: DXVK_WZ_TEXLOG=1 logs every new chunk with the heap's allocated/used
++          static const bool memLog = env::getEnvVar("DXVK_WZ_TEXLOG") == "1";
++          if (memLog)
++            Logger::warn(str::format("[vkmem] type ", type->memTypeId, " flags ", std::hex, type->memType.propertyFlags, std::dec,
++              " chunk ", devMem.memSize >> 20, " MB, chunks ", type->chunks.size(), ", heap allocated ",
++              type->heap->stats.memoryAllocated >> 20, " used ", type->heap->stats.memoryUsed >> 20, " MB"));
+         }
+       }
+     }
+ 
+-    if (memory)
++    if (memory) {
+       type->heap->stats.memoryUsed += memory.m_length;
+ 
++      if (!dedAllocInfo && size < type->chunkSize)
++        maybePreallocChunk(type, (type->memType.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
++          ? type->memType.propertyFlags : flags);
++    }
++
+     return memory;
+   }
+   
+diff --git a/src/dxvk/dxvk_memory.h b/src/dxvk/dxvk_memory.h
+index cc9e20a9..9ced6cf2 100644
+--- a/src/dxvk/dxvk_memory.h
++++ b/src/dxvk/dxvk_memory.h
+@@ -323,6 +323,22 @@ namespace dxvk {
+     VkDeviceSize pickChunkSize(
+             uint32_t              memTypeId) const;
+ 
++    // Warpzone: on unified-memory GPUs without memory priorities (Mali), the next chunk is
++    // allocated on a background thread once less than 32 MB are free: a 128 MB
++    // vkAllocateMemory took 400-600 ms on a Galaxy A51 under memory pressure, mid-game.
++    // DXVK_WZ_PREALLOC=0/1 forces it off/on.
++    bool                                   m_preallocEnabled = false;
++    bool                                   m_preallocBusy    = false;
++    dxvk::thread                           m_preallocThread;
++
++    void maybePreallocChunk(
++            DxvkMemoryType*       type,
++            VkMemoryPropertyFlags flags);
++
++    void preallocChunk(
++            DxvkMemoryType*       type,
++            VkMemoryPropertyFlags flags);
++
+   };
+   
+ }
+\ No newline at end of file
+-- 
+2.39.5
+

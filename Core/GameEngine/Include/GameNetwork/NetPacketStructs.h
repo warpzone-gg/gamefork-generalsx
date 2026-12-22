@@ -85,10 +85,16 @@ inline size_t writeBytes(UnsignedByte *dest, const UnsignedByte* src, size_t len
 
 inline size_t writeStringWithoutNull(UnsignedByte *dest, const UnicodeString& value, size_t maxLen)
 {
+	// Warpzone: text goes over the wire as UTF-16 code units (2 bytes, like the Windows game);
+	// wchar_t is 4 bytes on Linux, so Linux <-> Windows chat was garbled/lost.
 	const size_t copyLen = std::min<size_t>(value.getLength(), maxLen);
-	const size_t copyBytes = copyLen * sizeof(WideChar);
-	memcpy(dest, value.str(), copyBytes);
-	return copyBytes;
+	const WideChar *src = value.str();
+	for (size_t i = 0; i < copyLen; ++i)
+	{
+		const uint16_t c = (uint16_t)src[i];
+		memcpy(dest + i * sizeof(uint16_t), &c, sizeof(uint16_t));
+	}
+	return copyLen * sizeof(uint16_t);
 }
 
 inline size_t writeStringWithNull(UnsignedByte *dest, const AsciiString& value)

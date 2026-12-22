@@ -172,6 +172,26 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 	Bool forceKeepMessage = FALSE;
 	WinInputReturnCode returnCode = WIN_INPUT_NOT_USED;
 
+	// Warpzone: every intro video and full-screen movie can be skipped with any control: a released
+	// key, mouse button or touch tap (gamepad buttons arrive as one of these), not only Esc.
+	switch( msg->getType() )
+	{
+		case GameMessage::MSG_RAW_KEY_UP:
+		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP:
+		case GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP:
+		case GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP:
+			if( TheGameClient && TheGameClient->skipCurrentIntroStage() )
+				return DESTROY_MESSAGE;
+			if( TheDisplay && TheDisplay->isMoviePlaying() )
+			{
+				TheDisplay->stopMovie();
+				return DESTROY_MESSAGE;
+			}
+			break;
+		default:
+			break;
+	}
+
 	if (TheTacticalView && TheTacticalView->isMouseLocked())
 	{
 		//Kris: Aug 15, 2003

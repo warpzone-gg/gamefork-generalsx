@@ -33,6 +33,7 @@
 
 #define DEFINE_SHADOW_NAMES
 
+#include "Common/WarpzonePerf.h"
 #include "Common/ActionManager.h"
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
@@ -3736,29 +3737,41 @@ void InGameUI::postWindowDraw()
 {
 	Int hudOffsetX = 0;
 	Int hudOffsetY = 0;
+#if defined(__ANDROID__)
+	// Warpzone: phones round their corners (and put the camera there), so the readouts sit
+	// together at the top centre instead of top left / top right (2026-11-25). The
+	// width is last frame's: the strings are set while drawing.
+	hudOffsetX = (TheDisplay->getWidth() - hudWidth()) / 2;
+	hudOffsetY = 2;
+#endif
 
 	if (m_networkLatencyPointSize > 0 && TheGameLogic->isInMultiplayerGame())
 	{
+		WZ_PERF("h.latency");
 		drawNetworkLatency(hudOffsetX, hudOffsetY);
 	}
 
 	if (m_renderFpsPointSize > 0)
 	{
+		WZ_PERF("h.fps");
 		drawRenderFps(hudOffsetX, hudOffsetY);
 	}
 
 	if (m_systemTimePointSize > 0)
 	{
+		WZ_PERF("h.clock");
 		drawSystemTime(hudOffsetX, hudOffsetY);
 	}
 
 	if ( (m_gameTimePointSize > 0) && !TheGameLogic->isInShellGame() && TheGameLogic->isInGame() )
 	{
-		drawGameTime();
+		WZ_PERF("h.gameTime");
+		drawGameTime(hudOffsetX, hudOffsetY);
 	}
 
 	if (m_playerInfoListPointSize > 0 && TheGameLogic->isInGame() && TheControlBar->isObserverControlBarOn())
 	{
+		WZ_PERF("h.players");
 		drawPlayerInfoList();
 	}
 }
@@ -3776,7 +3789,8 @@ void InGameUI::postDraw()
 		Color dropColor;
 		UnsignedByte r, g, b, a;
 
-		x = m_messagePosition.x;
+		// GeneralsX @feature ClaudeCode 22/11/2026 Game messages start at the left edge of the UI layout rect instead of the far screen corner.
+		x = m_messagePosition.x + TheDisplay->getUILayoutOriginX();
 		y = m_messagePosition.y;
 		for( i = MAX_UI_MESSAGES - 1; i >= 0; i-- )
 		{
@@ -3836,10 +3850,12 @@ void InGameUI::postDraw()
 	if (TheGameLogic->getFrame() > 0 )
 	{
 //	Int superweaponCount = 0;
-		Int startX = (Int)(m_superweaponPosition.x * TheDisplay->getWidth());
+		// GeneralsX @feature ClaudeCode 22/11/2026 Superweapon timers are placed within the UI layout rect.
+		Int startX = TheDisplay->getUILayoutOriginX() + (Int)(m_superweaponPosition.x * TheDisplay->getUILayoutWidth());
 		Int startY = (Int)(m_superweaponPosition.y * TheDisplay->getHeight());
 
-		Int bottomMargin = (Int)( (Real)TheTacticalView->getHeight() * 0.82f );
+		// GeneralsX @feature ClaudeCode 22/11/2026 Stay above the control bar even when the view is drawn at full height behind it.
+		Int bottomMargin = (Int)( (Real)TheTacticalView->getFramingHeight() * 0.82f );
 
 
 
@@ -4046,7 +4062,8 @@ void InGameUI::postDraw()
 	{
 //		Int namedTimerCount = 0;
 		Bool reverseXDir = (m_namedTimerPosition.x >= 0.5f);
-		Int startX = (Int)(m_namedTimerPosition.x * TheDisplay->getWidth());
+		// GeneralsX @feature ClaudeCode 22/11/2026 Named timers are placed within the UI layout rect.
+		Int startX = TheDisplay->getUILayoutOriginX() + (Int)(m_namedTimerPosition.x * TheDisplay->getUILayoutWidth());
 		Int startY = (Int)(m_namedTimerPosition.y * TheDisplay->getHeight());
 		Color bgColor = GameMakeColor( 0, 0, 0, 255 );
 		for (NamedTimerMapIt mapIt = m_namedTimers.begin(); mapIt != m_namedTimers.end(); ++mapIt)
@@ -4185,7 +4202,10 @@ void InGameUI::expireHint( HintType type, UnsignedInt hintIndex )
 void InGameUI::createControlBar()
 {
 
-	m_controlBarWindow = TheWindowManager->winCreateFromScript( "ControlBar.wnd" );
+	{
+		Display::HudLayoutScope hudLayout; // Warpzone: control bar in its authored aspect
+		m_controlBarWindow = TheWindowManager->winCreateFromScript( "ControlBar.wnd" );
+	}
 	HideControlBar();
 /*
 	// hide all windows created from this layout
@@ -4456,7 +4476,8 @@ void InGameUI::militarySubtitle( const AsciiString& label, Int duration )
 
 	// calculate where this screen position should be since the position being passed in is based off 8x6
 	Coord2D multiplier;
-	multiplier.x = (Real)TheDisplay->getWidth() / (Real)DEFAULT_DISPLAY_WIDTH;
+	// GeneralsX @feature ClaudeCode 22/11/2026 Military subtitles are placed within the UI layout rect.
+	multiplier.x = (Real)TheDisplay->getUILayoutWidth() / (Real)DEFAULT_DISPLAY_WIDTH;
 	multiplier.y = (Real)TheDisplay->getHeight() / (Real)DEFAULT_DISPLAY_HEIGHT;
 
 	// lets bring out the data structure!
@@ -4466,7 +4487,7 @@ void InGameUI::militarySubtitle( const AsciiString& label, Int duration )
 	m_militarySubtitle->blockDrawn = TRUE;
 	m_militarySubtitle->blockBeginFrame = currLogicFrame;
 	m_militarySubtitle->lifetime = messageTimeout;
-	m_militarySubtitle->blockPos.x =  m_militarySubtitle->position.x = m_militaryCaptionPosition.x * multiplier.x;
+	m_militarySubtitle->blockPos.x =  m_militarySubtitle->position.x = m_militaryCaptionPosition.x * multiplier.x + TheDisplay->getUILayoutOriginX();
 	m_militarySubtitle->blockPos.y =  m_militarySubtitle->position.y = m_militaryCaptionPosition.y * multiplier.y;
 	m_militarySubtitle->incrementOnFrame = currLogicFrame + (Int)(((Real)LOGICFRAMES_PER_SECOND * TheGlobalLanguageData->m_militaryCaptionDelayMS)/1000.0f);
 	m_militarySubtitle->index = 0;
@@ -5551,7 +5572,8 @@ void InGameUI::popupMessage( const AsciiString& identifier, Int x, Int y, Int wi
 	if( y < 0 )
 		y = 0;
 
-	m_popupMessageData->x = TheDisplay->getWidth() * (INT_TO_REAL(x) / 100);
+	// GeneralsX @feature ClaudeCode 22/11/2026 Popup messages are placed within the UI layout rect.
+	m_popupMessageData->x = TheDisplay->getUILayoutOriginX() + TheDisplay->getUILayoutWidth() * (INT_TO_REAL(x) / 100);
 	m_popupMessageData->y = TheDisplay->getHeight() * (INT_TO_REAL(y) / 100);
 	// cap the lower limit of the width
 	if(width < 50)
@@ -6298,7 +6320,24 @@ void InGameUI::drawSystemTime(Int &x, Int &y)
 	}
 }
 
-void InGameUI::drawGameTime()
+// Warpzone: the width of the readouts drawn inline at the HUD anchor (centred on Android)
+Int InGameUI::hudWidth() const
+{
+	Int w = 0;
+	if (m_networkLatencyPointSize > 0 && m_networkLatencyString && TheGameLogic->isInMultiplayerGame() && isAtHudAnchorPos(m_networkLatencyPosition))
+		w += m_networkLatencyString->getWidth() + kHudGapPx;
+	if (m_renderFpsPointSize > 0 && m_renderFpsString && isAtHudAnchorPos(m_renderFpsPosition))
+		w += m_renderFpsString->getWidth() + m_renderFpsLowString->getWidth() + m_renderFpsLimitString->getWidth() + kHudGapPx * 2;
+	if (m_systemTimePointSize > 0 && m_systemTimeString && isAtHudAnchorPos(m_systemTimePosition))
+		w += m_systemTimeString->getWidth() + kHudGapPx;
+#if defined(__ANDROID__)
+	if (m_gameTimePointSize > 0 && m_gameTimeString && !TheGameLogic->isInShellGame() && TheGameLogic->isInGame())
+		w += m_gameTimeString->getWidth() + m_gameTimeFrameString->getWidth() + kHudGapPx;
+#endif
+	return w > 0 ? w - kHudGapPx : 0;
+}
+
+void InGameUI::drawGameTime(Int &x, Int &y)
 {
 	Int currentFrame = TheGameLogic->getFrame();
 	Int gameSeconds = (Int) (SECONDS_PER_LOGICFRAME_REAL * currentFrame );
@@ -6315,6 +6354,14 @@ void InGameUI::drawGameTime()
     gameTimeFrameString.format(L".%2.2d", frame);
     m_gameTimeFrameString->setText(gameTimeFrameString);
 
+#if defined(__ANDROID__)
+	// Warpzone: inline after the other readouts (top centre), see postWindowDraw
+	m_gameTimeString->draw(kHudAnchorX + x, kHudAnchorY + y, m_gameTimeColor, m_gameTimeDropColor);
+	x += m_gameTimeString->getWidth();
+	m_gameTimeFrameString->draw(kHudAnchorX + x, kHudAnchorY + y, GameMakeColor(180,180,180,255), m_gameTimeDropColor);
+	x += m_gameTimeFrameString->getWidth() + kHudGapPx;
+	return;
+#endif
 	// TheSuperHackers @info this implicitly offsets the game timer from the right instead of left of the screen
 	int horizontalTimerOffset = TheDisplay->getWidth() - (Int)m_gameTimePosition.x - m_gameTimeString->getWidth() - m_gameTimeFrameString->getWidth();
 	int horizontalFrameOffset = TheDisplay->getWidth() - (Int)m_gameTimePosition.x - m_gameTimeFrameString->getWidth();

@@ -53,16 +53,763 @@
 #include "StdDevice/Common/StdLocalFileSystem.h"
 #include "Common/BIGFileSystem.h"
 #include "Common/GlobalData.h"
+#include "GameClient/View.h"
+#include "GameClient/InGameUI.h"
+#include "GameLogic/GameLogic.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "Common/WarpzonePerf.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 // Extern globals for input devices (set by GameClient)
 extern Mouse *TheMouse;
 extern Keyboard *TheKeyboard;
 extern GameWindowManager *TheWindowManager;
+
+// GeneralsX @android FadiLabib 07/07/2026 - Touch-first platforms. The touch->mouse
+// gesture translator and background render pause below are SHARED between iOS and
+// Android: both are pure SDL (finger events in, synthetic mouse events out), and both
+// platforms have the same constraints (single-tap must hover before clicking;
+// presenting while the ANativeWindow / Metal drawable is gone is fatal). The system
+// originated on iOS and was adopted by Android unchanged, then evolved here for both
+// (pan/pinch mode-locking, DPI-scaled thresholds). Full design doc:
+// docs/port/TOUCH_CONTROLS.md — tuning changes alter BOTH platforms' feel.
+#if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+#define GX_TOUCH_UI 1
+#else
+#define GX_TOUCH_UI 0
+#endif
+
+#if GX_TOUCH_UI
+#include <atomic>
+
+// ---------------------------------------------------------------------------
+// iOS app lifecycle
+//
+// iOS suspends the process when the app leaves the foreground. Any GPU work
+// submitted around suspension stalls on drawable acquisition (MoltenVK waits
+// out a timeout per present), which surfaces as multi-second input hangs right
+// after resuming. SDL warns that lifecycle events can arrive outside the
+// normal poll cycle, so they are captured in an event watcher that fires
+// immediately on the delivering thread; the engine update loop checks the
+// flag and skips simulation + rendering while backgrounded.
+// ---------------------------------------------------------------------------
+// Two independent reasons to halt the render/sim loop on iOS:
+//  - BACKGROUNDED (home / switched away): the process is about to be suspended.
+//  - INACTIVE (multitasking switcher open, Control Center, a notification
+//    banner): iOS snapshots the window and owns the CAMetalLayer drawable during
+//    this window — and crucially, opening the app switcher fires resign-active
+//    WITHOUT a full background transition.
+// Acquiring a Metal drawable during EITHER state fights iOS for the layer; across
+// repeated suspend/switcher cycles MoltenVK is driven into an unrecoverable
+// surface state and the app crashes (the reported "crashes after backgrounding /
+// multitasking a few times"). Pause whenever either is set.
+static std::atomic<bool> s_appBackgrounded{false};
+static std::atomic<bool> s_appInactive{false};
+
+static inline bool iosShouldPauseRendering()
+{
+	return s_appBackgrounded.load() || s_appInactive.load();
+}
+
+static bool SDLCALL iosLifecycleWatcher(void *userdata, SDL_Event *event)
+{
+	switch (event->type) {
+		case SDL_EVENT_WILL_ENTER_BACKGROUND:
+		case SDL_EVENT_DID_ENTER_BACKGROUND:
+			s_appBackgrounded.store(true);
+			break;
+		case SDL_EVENT_DID_ENTER_FOREGROUND:
+			s_appBackgrounded.store(false);
+			break;
+		// Resign/become active. On iOS, SDL maps applicationWillResignActive ->
+		// window focus lost and applicationDidBecomeActive -> window focus gained.
+		// Stay paused until fully active again (focus regained), which arrives
+		// after DID_ENTER_FOREGROUND.
+		case SDL_EVENT_WINDOW_FOCUS_LOST:
+			s_appInactive.store(true);
+			break;
+		case SDL_EVENT_WINDOW_FOCUS_GAINED:
+			s_appInactive.store(false);
+			break;
+		default:
+			break;
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// iOS touch -> mouse gesture translation
+//
+// SDL's automatic touch-mouse synthesis is disabled on iOS (SDL3Main.cpp sets
+// SDL_HINT_TOUCH_MOUSE_EVENTS=0); every mouse event the game sees on iOS is
+// synthesized here, through the same SDL3Mouse::addSDLEvent path real mice use.
+//
+// Gestures (matching the game's stock control scheme, which is LMB-centric):
+//   1 finger tap/drag     -> left button click / drag (select, command, drag-box)
+//   1 finger long-press   -> right button click (deselect), if finger stays put
+//   2 finger drag         -> right-button drag at the centroid (camera scroll)
+//   2 finger pinch        -> mouse wheel (camera zoom)
+// ---------------------------------------------------------------------------
+namespace {
+
+struct TouchState {
+	enum Phase {
+		IDLE,        // no fingers tracked
+		PENDING,     // finger1 down, gesture identity not yet known, nothing sent
+		DRAGGING,    // finger1 drag in progress, LMB held
+		LONGPRESSED, // long-press fired (RMB click sent), swallow until lift
+		TWO_PENDING, // two fingers down, pan-vs-pinch not yet decided, nothing sent
+		PAN,         // two-finger camera pan, RMB held (pinch ignored)
+		PINCH,       // two-finger zoom, wheel ticks only (pan ignored)
+		CAMERA       // in a match: two fingers hold their ground points (pan + zoom together)
+	};
+
+	Phase phase = IDLE;
+	SDL_FingerID finger1 = 0;
+	SDL_FingerID finger2 = 0;
+	float downX = 0.0f, downY = 0.0f;   // finger1 down position (window points)
+	float lastX = 0.0f, lastY = 0.0f;   // finger1 latest position
+	float panX = 0.0f, panY = 0.0f;     // pan centroid
+	float pinchDist = 0.0f;             // finger distance at last wheel step
+	float twoCx0 = 0.0f, twoCy0 = 0.0f; // centroid at second-finger down (px)
+	float twoDist0 = 0.0f;              // finger distance at second-finger down (px)
+	Uint64 downTicks = 0;
+	bool thresholdCrossed = false;      // finger1 passed the drag threshold, LMB not yet committed
+	Uint64 thresholdCrossedTicks = 0;   // when it crossed, for the second-finger grace window
+	Uint64 lastTapTicks = 0;               // commit time of the previous clean tap
+	float lastTapX = 0.0f, lastTapY = 0.0f; // position of the previous clean tap
+	float panLastX = 0.0f, panLastY = 0.0f;   // previous pan centroid (per-event delta)
+	float panAccumX = 0.0f, panAccumY = 0.0f; // finger delta accrued since last frame flush
+	float f1x = 0.0f, f1y = 0.0f, f2x = 0.0f, f2y = 0.0f; // normalized per finger
+	Coord3D cam1 = {}, cam2 = {};       // CAMERA: the ground points under the fingers at the start
+	Real camZ = 0.0f;                   // CAMERA: height of the plane those points lie on
+	bool camAnchored = false;
+};
+
+TouchState s_touch;
+
+const Uint64 LONG_PRESS_MS = 600;
+// GeneralsX @android FadiLabib 07/07/2026 - Two fingers rarely touch down in the
+// same SDL event: finger1's own motion can cross the drag threshold a few ms
+// before finger2's FINGER_DOWN is delivered, prematurely committing a real LMB
+// click (deselects the unit / drops a rally point) right before the gesture is
+// recognized as a two-finger pan. Deferring the LMB commit by this long gives a
+// same-gesture second finger time to land and redirect straight into the
+// two-finger path, which never sends a click.
+const Uint64 SECOND_FINGER_GRACE_MS = 60;
+// GeneralsX @android FadiLabib 07/07/2026 - Touch double-tap -> double-click. A
+// tap landing within this window AND near the previous tap emits clicks=2 on the
+// button event, so the engine's double-click path fires (e.g. double-click a unit
+// to select every same-type unit on screen). Matches SDL's default 500 ms
+// multi-click window; the position slop reuses the gesture threshold.
+const Uint64 DOUBLE_TAP_MS = 500;
+// GeneralsX @android FadiLabib 07/07/2026 - 3% per tick (was 6%): with the
+// pan/pinch mode lock below, zoom no longer fights camera pan, and the finer
+// step doubles the wheel-tick rate for a smoother zoom feel.
+const float PINCH_STEP_RATIO = 0.03f;  // 3% distance change per wheel tick
+
+// GeneralsX @android FadiLabib 07/07/2026 - Two-finger pan speed. The engine's
+// RMB scroll is a velocity joystick (scroll speed grows with cursor distance from
+// the anchor, integrated every frame), so a full-screen finger swipe pins it at
+// max speed and it keeps scrolling while the fingers stay displaced. We instead
+// feed it only THIS frame's finger delta as the offset, so it behaves like a 1:1
+// drag: the camera moves with the fingers and stops when they stop. PAN_GAIN
+// scales that delta — 1.0 tracks the fingers; lower = slower camera.
+const float PAN_GAIN = 1.0f;
+
+// GeneralsX @android FadiLabib 07/07/2026 - Edge-hold scroll. A pure 1:1 drag can
+// only move the camera as far as the fingers can travel, so it stops dead when
+// they hit the screen edge — you can't cross a map bigger than one swipe. While
+// the pan centroid sits within EDGE_MARGIN_FRAC of an edge, add a steady offset
+// in that direction so the engine's RMB joystick keeps scrolling (a slow, fixed
+// velocity — this is the knob if it feels too fast/slow), letting you traverse
+// the whole map by parking your fingers at the edge. Normal drags never reach it.
+const float EDGE_MARGIN_FRAC = 0.10f;        // within 10% of the left/right/top edge = "at the edge"
+// The 3D view is full-screen height but the control bar is painted over the
+// bottom strip, so fingers stop at the play area and never reach a 6% bottom
+// band. Trigger the bottom edge higher up, above the control bar.
+const float EDGE_MARGIN_BOTTOM_FRAC = 0.18f; // bottom trigger band (clears the control bar)
+// The engine's RMB scroll speed is proportional to the cursor's offset from the
+// anchor measured in INTERNAL display pixels, and internal res now tracks the
+// panel (see SDL3Main's -xres/-yres). A fixed pixel offset therefore scrolls at
+// wildly different speeds per resolution (5px was fine at the old 4:3 internal
+// res, ~5% of keyboard-scroll speed at native res). Express it as a fraction of
+// window width so the feel is resolution-independent. This is the speed knob.
+const float EDGE_SCROLL_FRAC = 0.015f;       // per-frame edge push, fraction of window width
+
+// GeneralsX @android FadiLabib 07/07/2026 - Gesture thresholds in PHYSICAL size,
+// not pixels. The old fixed 8 px is ~0.7 mm on a Tab S7+ (2800x1752 @ ~274 ppi):
+// normal fingertip jitter crosses it, so taps kept committing as accidental
+// drag-boxes. 3 mm is a comfortable "deliberate movement" distance on every
+// tested panel. SDL_GetDisplayContentScale is 1.0 at the 160 dpi Android/desktop
+// baseline, so px/mm = 160 * scale / 25.4. Falls back to the old 8 px minimum if
+// the display query fails (returns 0).
+const float GESTURE_THRESHOLD_MM = 3.0f;
+
+float gestureThresholdPx(SDL_Window *window)
+{
+	static float cached = 0.0f;
+	if (cached > 0.0f) {
+		return cached;
+	}
+	float scale = SDL_GetDisplayContentScale(SDL_GetDisplayForWindow(window));
+	if (scale <= 0.0f) {
+		scale = 1.0f;
+	}
+	const float pxPerMm = (160.0f * scale) / 25.4f;
+	float px = GESTURE_THRESHOLD_MM * pxPerMm;
+	if (px < 8.0f) {
+		px = 8.0f;  // never more sensitive than the old fixed value
+	}
+	cached = px;
+	return cached;
+}
+
+void sendSyntheticMouse(SDL3Mouse *mouse, SDL_Window *window, Uint32 type,
+                        float x, float y, Uint8 button = 0, float wheelY = 0.0f,
+                        Uint8 clicks = 1)
+{
+	// The windowID must be valid: SDL3Mouse::scaleMouseCoordinates() looks the
+	// window up by id to map window points into the game's internal resolution,
+	// and silently skips scaling when the lookup fails.
+	const SDL_WindowID windowID = SDL_GetWindowID(window);
+
+	SDL_Event ev;
+	SDL_zero(ev);
+	ev.type = type;
+	switch (type) {
+		case SDL_EVENT_MOUSE_MOTION:
+			ev.motion.windowID = windowID;
+			ev.motion.x = x;
+			ev.motion.y = y;
+			break;
+		case SDL_EVENT_MOUSE_BUTTON_DOWN:
+		case SDL_EVENT_MOUSE_BUTTON_UP:
+			ev.button.windowID = windowID;
+			ev.button.button = button;
+			ev.button.down = (type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+			ev.button.clicks = clicks;
+			ev.button.x = x;
+			ev.button.y = y;
+			break;
+		case SDL_EVENT_MOUSE_WHEEL:
+			ev.wheel.windowID = windowID;
+			ev.wheel.x = 0.0f;
+			ev.wheel.y = wheelY;
+			ev.wheel.mouse_x = x;
+			ev.wheel.mouse_y = y;
+			break;
+	}
+	mouse->addSDLEvent(&ev);
+}
+
+// GeneralsX @android FadiLabib 07/07/2026 - Two fingers no longer commit to a
+// combined pan+pinch immediately. The old code held RMB (camera scroll) AND
+// emitted wheel ticks (zoom) from the same two fingers at once, so a camera pan
+// leaked spurious zoom steps (the finger distance always wobbles) and a pinch
+// dragged the camera (the centroid always drifts) — the reported "pan feels
+// wrong" and "zoom is jumpy". Desktop can't scroll and zoom simultaneously
+// either, so we classify first: whichever crosses the movement threshold first
+// — centroid travel (pan) or finger-distance change (pinch) — locks the gesture
+// mode until a finger lifts. The loser is ignored for the rest of the gesture.
+void beginTwoPending(int winW, int winH)
+{
+	s_touch.twoCx0 = (s_touch.f1x + s_touch.f2x) * 0.5f * (float)winW;
+	s_touch.twoCy0 = (s_touch.f1y + s_touch.f2y) * 0.5f * (float)winH;
+	const float dx = (s_touch.f1x - s_touch.f2x) * (float)winW;
+	const float dy = (s_touch.f1y - s_touch.f2y) * (float)winH;
+	s_touch.twoDist0 = SDL_sqrtf(dx * dx + dy * dy);
+	s_touch.phase = TouchState::TWO_PENDING;
+}
+
+void beginPan(SDL3Mouse *mouse, SDL_Window *window, int winW, int winH)
+{
+	// panX/panY is the FIXED scroll anchor (matches the engine's RMB-down anchor);
+	// panLast tracks the rolling centroid, panAccum the delta flushed each frame.
+	s_touch.panX = (s_touch.f1x + s_touch.f2x) * 0.5f * (float)winW;
+	s_touch.panY = (s_touch.f1y + s_touch.f2y) * 0.5f * (float)winH;
+	s_touch.panLastX = s_touch.panX;
+	s_touch.panLastY = s_touch.panY;
+	s_touch.panAccumX = 0.0f;
+	s_touch.panAccumY = 0.0f;
+	sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.panX, s_touch.panY);
+	sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
+	                   s_touch.panX, s_touch.panY, SDL_BUTTON_RIGHT);
+	s_touch.phase = TouchState::PAN;
+}
+
+// Warpzone: touch camera (2026-11-29: "two-finger zoom further out, pan the other way, both
+// together, and both fingers always on the same point of the ground"). In a match, two fingers no
+// longer drive the RMB scroll joystick or wheel ticks: the ground points under the fingers when the
+// second finger lands are the anchors, and every frame the camera is moved and its height scaled
+// so that those points lie under the fingers again (direct manipulation, like a map app). The
+// camera's angle stays as it is. Menus keep the pan/pinch translation above (lists scroll).
+// Pinching out goes this much higher than the game's own camera limit (MaxCameraHeight, which is
+// also where a match starts and where the mouse wheel stops); the start view stays as it was.
+const Real TOUCH_ZOOM_OUT_SCALE = 1.6f;
+
+bool touchCameraAvailable()
+{
+	return TheTacticalView && TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() &&
+	       TheInGameUI && TheInGameUI->getInputEnabled();
+}
+
+ICoord2D touchToGame(SDL_Window *window, float nx, float ny, int winW, int winH)
+{
+	int x = 0, y = 0;
+	SDL3Mouse::scaleMouseCoordinates(nx * (float)winW, ny * (float)winH, SDL_GetWindowID(window), x, y);
+	ICoord2D p = { x, y };
+	return p;
+}
+
+void anchorTouchCamera(SDL_Window *window, int winW, int winH)
+{
+	const ICoord2D s1 = touchToGame(window, s_touch.f1x, s_touch.f1y, winW, winH);
+	const ICoord2D s2 = touchToGame(window, s_touch.f2x, s_touch.f2y, winW, winH);
+	const ICoord2D mid = { (s1.x + s2.x) / 2, (s1.y + s2.y) / 2 };
+	// one plane for both points (at the terrain under the centre between the fingers), so the
+	// anchors do not jump with hills under a single finger
+	Coord3D ground;
+	s_touch.camZ = TheTacticalView->screenToTerrain(&mid, &ground) ? ground.z : TheTacticalView->getPosition().z;
+	s_touch.camAnchored =
+		TheTacticalView->screenToWorldAtZ(&s1, &s_touch.cam1, s_touch.camZ) != PlaneClass::NO_INTERSECTION &&
+		TheTacticalView->screenToWorldAtZ(&s2, &s_touch.cam2, s_touch.camZ) != PlaneClass::NO_INTERSECTION;
+}
+
+void beginTouchCamera(SDL_Window *window, int winW, int winH)
+{
+	s_touch.phase = TouchState::CAMERA;
+	anchorTouchCamera(window, winW, winH);
+}
+
+// Once per frame (the view's camera is the one of the last drawn frame).
+void updateTouchCamera(SDL_Window *window)
+{
+	if (!TheTacticalView)
+		return;
+	int winW = 0, winH = 0;
+	SDL_GetWindowSize(window, &winW, &winH);
+	if (!s_touch.camAnchored) {
+		anchorTouchCamera(window, winW, winH);
+		return;
+	}
+	const ICoord2D s1 = touchToGame(window, s_touch.f1x, s_touch.f1y, winW, winH);
+	const ICoord2D s2 = touchToGame(window, s_touch.f2x, s_touch.f2y, winW, winH);
+	Coord3D w1, w2;
+	if (TheTacticalView->screenToWorldAtZ(&s1, &w1, s_touch.camZ) == PlaneClass::NO_INTERSECTION ||
+	    TheTacticalView->screenToWorldAtZ(&s2, &w2, s_touch.camZ) == PlaneClass::NO_INTERSECTION)
+		return;
+
+	// Zoom: the fingers now span |w1-w2| of ground, they held |cam1-cam2|. Scaling the camera's
+	// height by k scales ground distances from the pivot by k. Fingers closer than a few mm (or
+	// one finger lying on the other) carry no reliable distance: pan only.
+	Real k = 1.0f;
+	const Real screenDist = SDL_sqrtf((Real)((s1.x - s2.x) * (s1.x - s2.x) + (s1.y - s2.y) * (s1.y - s2.y)));
+	const Real worldDist = SDL_sqrtf((w1.x - w2.x) * (w1.x - w2.x) + (w1.y - w2.y) * (w1.y - w2.y));
+	const Real anchorDist = SDL_sqrtf((s_touch.cam1.x - s_touch.cam2.x) * (s_touch.cam1.x - s_touch.cam2.x) +
+	                                  (s_touch.cam1.y - s_touch.cam2.y) * (s_touch.cam1.y - s_touch.cam2.y));
+	if (screenDist >= 2.0f * gestureThresholdPx(window) && worldDist > 1.0f && anchorDist > 1.0f) {
+		k = anchorDist / worldDist;
+		if (k < 0.5f) k = 0.5f;
+		if (k > 2.0f) k = 2.0f;
+	}
+
+	const Coord3D cam = TheTacticalView->get3DCameraPosition();
+	const Coord3D pivot = TheTacticalView->getPosition();
+	if (SDL_fabsf(k - 1.0f) > 0.0005f) {
+		const Real wanted = k;
+		k = TheTacticalView->userScaleHeightAboveGroundNow(k, TOUCH_ZOOM_OUT_SCALE);
+		if (SDL_fabsf(k - wanted) > 0.0001f && anchorDist > 1.0f) {
+			// At a zoom limit the fingers slide over the ground: re-fit the anchors around their
+			// midpoint to the distance the fingers will span, so a reversed pinch zooms at once.
+			const Real fit = worldDist * k / anchorDist;
+			const Real midX = (s_touch.cam1.x + s_touch.cam2.x) * 0.5f;
+			const Real midY = (s_touch.cam1.y + s_touch.cam2.y) * 0.5f;
+			s_touch.cam1.x = midX + (s_touch.cam1.x - midX) * fit;
+			s_touch.cam1.y = midY + (s_touch.cam1.y - midY) * fit;
+			s_touch.cam2.x = midX + (s_touch.cam2.x - midX) * fit;
+			s_touch.cam2.y = midY + (s_touch.cam2.y - midY) * fit;
+		}
+	}
+
+	// Where the ground points under the fingers end up after the height change: scaled about the
+	// pivot, plus a correction for the plane not passing through the pivot exactly.
+	Coord2D moved[2];
+	const Coord3D *w[2] = { &w1, &w2 };
+	const Real camDz = s_touch.camZ - cam.z;
+	for (int i = 0; i < 2; ++i) {
+		const Real off = (camDz != 0.0f) ? (1.0f - k) * (s_touch.camZ - pivot.z) / camDz : 0.0f;
+		moved[i].x = pivot.x + k * (w[i]->x - pivot.x) + off * (w[i]->x - cam.x);
+		moved[i].y = pivot.y + k * (w[i]->y - pivot.y) + off * (w[i]->y - cam.y);
+	}
+
+	// Pan: shift the camera so the midpoint of those points is the anchors' midpoint again.
+	const Real shiftX = (s_touch.cam1.x + s_touch.cam2.x) * 0.5f - (moved[0].x + moved[1].x) * 0.5f;
+	const Real shiftY = (s_touch.cam1.y + s_touch.cam2.y) * 0.5f - (moved[0].y + moved[1].y) * 0.5f;
+	if (SDL_fabsf(shiftX) > 0.01f || SDL_fabsf(shiftY) > 0.01f) {
+		Coord3D pos = TheTacticalView->getPosition();
+		pos.x += shiftX;
+		pos.y += shiftY;
+		TheTacticalView->userSetPosition(pos);
+	}
+}
+
+// How far (game pixels) the anchors are from the fingers in the drawn frame; for the test below.
+void logTouchCamera(SDL_Window *window, int frame)
+{
+	int winW = 0, winH = 0;
+	SDL_GetWindowSize(window, &winW, &winH);
+	const ICoord2D s1 = touchToGame(window, s_touch.f1x, s_touch.f1y, winW, winH);
+	const ICoord2D s2 = touchToGame(window, s_touch.f2x, s_touch.f2y, winW, winH);
+	ICoord2D a1 = {}, a2 = {};
+	TheTacticalView->worldToScreen(&s_touch.cam1, &a1);
+	TheTacticalView->worldToScreen(&s_touch.cam2, &a2);
+	const Real e1 = SDL_sqrtf((Real)((a1.x - s1.x) * (a1.x - s1.x) + (a1.y - s1.y) * (a1.y - s1.y)));
+	const Real e2 = SDL_sqrtf((Real)((a2.x - s2.x) * (a2.x - s2.x) + (a2.y - s2.y) * (a2.y - s2.y)));
+	const Coord3D pos = TheTacticalView->getPosition();
+	fprintf(stderr, "[touchcam] frame %d fingers %d,%d %d,%d err %.1f %.1f px height %.1f pos %.1f,%.1f\n",
+	        frame, s1.x, s1.y, s2.x, s2.y, e1, e2, TheTacticalView->getCurrentHeightAboveGround(), pos.x, pos.y);
+}
+
+void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &event);
+
+// Warpzone: CNC_TOUCH_SCRIPT plays two-finger gestures in a match (Android's `input` command
+// has only one finger): "F:x1,y1,x2,y2_F:x1,y1,x2,y2_.../..." with F the frame counted from the
+// first frame the match takes touch input and x,y normalized to the window. Each '/'-separated
+// gesture puts both fingers down at its first key, moves them linearly between keys every frame
+// and lifts them at its last key; [touchcam] lines log the anchor error every frame.
+struct TouchKey { int frame; float x1, y1, x2, y2; };
+
+void playTouchScript(SDL3Mouse *mouse, SDL_Window *window)
+{
+	static const char *script = getenv("CNC_TOUCH_SCRIPT");
+	static int frame = -1;
+	if (!script || !touchCameraAvailable())
+		return;
+	++frame;
+	if (s_touch.phase == TouchState::CAMERA)
+		logTouchCamera(window, frame);
+
+	const char *g = script;
+	while (*g) {
+		TouchKey keys[32];
+		int n = 0;
+		const char *end = strchr(g, '/');
+		if (!end) end = g + strlen(g);
+		for (const char *c = g; c < end && n < 32;) {
+			while (c < end && (*c == '_' || *c == ' '))
+				++c;
+			TouchKey k;
+			int used = 0;
+			if (sscanf(c, "%d:%f,%f,%f,%f%n", &k.frame, &k.x1, &k.y1, &k.x2, &k.y2, &used) != 5 || used <= 0)
+				break;
+			keys[n++] = k;
+			c += used;
+		}
+		if (n >= 2 && frame >= keys[0].frame && frame <= keys[n - 1].frame) {
+			int i = 0;
+			while (i + 1 < n - 1 && frame > keys[i + 1].frame) ++i;
+			const TouchKey &a = keys[i], &b = keys[i + 1];
+			const float t = (b.frame > a.frame) ? (float)(frame - a.frame) / (float)(b.frame - a.frame) : 1.0f;
+			const float p[4] = { a.x1 + (b.x1 - a.x1) * t, a.y1 + (b.y1 - a.y1) * t,
+			                     a.x2 + (b.x2 - a.x2) * t, a.y2 + (b.y2 - a.y2) * t };
+			for (int f = 0; f < 2; ++f) {
+				SDL_Event ev;
+				SDL_zero(ev);
+				ev.type = (frame == keys[0].frame) ? SDL_EVENT_FINGER_DOWN
+				        : (frame == keys[n - 1].frame) ? SDL_EVENT_FINGER_UP : SDL_EVENT_FINGER_MOTION;
+				ev.tfinger.fingerID = 9001 + f;
+				ev.tfinger.x = p[f * 2];
+				ev.tfinger.y = p[f * 2 + 1];
+				handleTouchEvent(mouse, window, ev);
+			}
+		}
+		g = *end ? end + 1 : end;
+	}
+}
+
+void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &event)
+{
+	int winW = 0, winH = 0;
+	SDL_GetWindowSize(window, &winW, &winH);
+	const float px = event.tfinger.x * (float)winW;
+	const float py = event.tfinger.y * (float)winH;
+
+	switch (event.type) {
+	case SDL_EVENT_FINGER_DOWN:
+		if (s_touch.phase == TouchState::IDLE) {
+			// Defer all BUTTON output: a finger landing could become a tap, a
+			// drag-box, a long-press, or the first finger of a camera pan. A
+			// premature LMB down+up is a real click to the game (e.g. it sets a
+			// rally point when a production building is selected).
+			s_touch.finger1 = event.tfinger.fingerID;
+			s_touch.phase = TouchState::PENDING;
+			s_touch.downX = s_touch.lastX = px;
+			s_touch.downY = s_touch.lastY = py;
+			s_touch.f1x = event.tfinger.x;
+			s_touch.f1y = event.tfinger.y;
+			s_touch.downTicks = SDL_GetTicks();
+			s_touch.thresholdCrossed = false;
+			// Move the cursor to the touch point NOW (motion clicks nothing, so the
+			// deferred-tap protection is intact). This lets the GUI process hover
+			// over the next frame(s) before the tap commits — hover-driven widgets
+			// (e.g. the Generals Challenge general buttons, which are checkboxes
+			// that ignore a click unless WIN_STATE_HILITED was set by a prior
+			// mouse-enter) then accept the click. Real mice hover before clicking;
+			// without this, a synthetic tap teleports + clicks in one instant and
+			// the widget is never hilited, so only the default/first item responds.
+			sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
+		}
+		else if (s_touch.phase == TouchState::PENDING) {
+			// Second finger before the first committed to anything: a two-finger
+			// gesture (pan or pinch — decided by whichever moves first), no
+			// left-click ever happened.
+			s_touch.finger2 = event.tfinger.fingerID;
+			s_touch.f2x = event.tfinger.x;
+			s_touch.f2y = event.tfinger.y;
+			if (touchCameraAvailable())
+				beginTouchCamera(window, winW, winH);
+			else
+				beginTwoPending(winW, winH);
+		}
+		else if (s_touch.phase == TouchState::DRAGGING) {
+			// Second finger during a live drag: finish the drag-box, then decide
+			// pan vs pinch.
+			s_touch.finger2 = event.tfinger.fingerID;
+			s_touch.f2x = event.tfinger.x;
+			s_touch.f2y = event.tfinger.y;
+			sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
+			                   s_touch.lastX, s_touch.lastY, SDL_BUTTON_LEFT);
+			if (touchCameraAvailable())
+				beginTouchCamera(window, winW, winH);
+			else
+				beginTwoPending(winW, winH);
+		}
+		// LONGPRESSED / TWO_PENDING / PAN / PINCH with extra fingers: ignored
+		break;
+
+	case SDL_EVENT_FINGER_MOTION:
+		if (event.tfinger.fingerID == s_touch.finger1) {
+			s_touch.f1x = event.tfinger.x;
+			s_touch.f1y = event.tfinger.y;
+			s_touch.lastX = px;
+			s_touch.lastY = py;
+		} else if ((s_touch.phase == TouchState::TWO_PENDING ||
+		            s_touch.phase == TouchState::PAN ||
+		            s_touch.phase == TouchState::PINCH ||
+		            s_touch.phase == TouchState::CAMERA) &&
+		           event.tfinger.fingerID == s_touch.finger2) {
+			s_touch.f2x = event.tfinger.x;
+			s_touch.f2y = event.tfinger.y;
+		} else {
+			break;
+		}
+
+		if (s_touch.phase == TouchState::PENDING && event.tfinger.fingerID == s_touch.finger1) {
+			const float moved = SDL_fabsf(px - s_touch.downX) + SDL_fabsf(py - s_touch.downY);
+			if (moved >= gestureThresholdPx(window) && !s_touch.thresholdCrossed) {
+				// Threshold crossed, but don't commit the LMB click yet — a second
+				// finger landing in the next few ms (see SECOND_FINGER_GRACE_MS)
+				// means this was actually a two-finger gesture starting, not a drag.
+				s_touch.thresholdCrossed = true;
+				s_touch.thresholdCrossedTicks = SDL_GetTicks();
+			}
+		}
+		else if (s_touch.phase == TouchState::DRAGGING && event.tfinger.fingerID == s_touch.finger1) {
+			sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, px, py);
+		}
+		else if (s_touch.phase == TouchState::TWO_PENDING) {
+			// Classify: pan (centroid travel) vs pinch (distance change) —
+			// whichever crosses the threshold first wins the whole gesture.
+			const float cx = (s_touch.f1x + s_touch.f2x) * 0.5f * (float)winW;
+			const float cy = (s_touch.f1y + s_touch.f2y) * 0.5f * (float)winH;
+			const float dx = (s_touch.f1x - s_touch.f2x) * (float)winW;
+			const float dy = (s_touch.f1y - s_touch.f2y) * (float)winH;
+			const float dist = SDL_sqrtf(dx * dx + dy * dy);
+			const float threshold = gestureThresholdPx(window);
+
+			const float centroidMoved = SDL_fabsf(cx - s_touch.twoCx0) + SDL_fabsf(cy - s_touch.twoCy0);
+			const float distChanged = SDL_fabsf(dist - s_touch.twoDist0);
+
+			if (distChanged >= threshold && distChanged > centroidMoved) {
+				// Pinch wins: zoom only, camera never moves.
+				s_touch.pinchDist = dist;
+				s_touch.phase = TouchState::PINCH;
+			}
+			else if (centroidMoved >= threshold) {
+				// Pan wins: RMB camera scroll only, zoom never fires.
+				beginPan(mouse, window, winW, winH);
+			}
+		}
+		else if (s_touch.phase == TouchState::PAN) {
+			// Accumulate finger travel; the actual motion (anchor + delta) is emitted
+			// once per engine frame in updateTouchLongPress so the scroll speed is
+			// independent of the touch sampling rate.
+			const float cx = (s_touch.f1x + s_touch.f2x) * 0.5f * (float)winW;
+			const float cy = (s_touch.f1y + s_touch.f2y) * 0.5f * (float)winH;
+			s_touch.panAccumX += cx - s_touch.panLastX;
+			s_touch.panAccumY += cy - s_touch.panLastY;
+			s_touch.panLastX = cx;
+			s_touch.panLastY = cy;
+		}
+		else if (s_touch.phase == TouchState::PINCH) {
+			const float cx = (s_touch.f1x + s_touch.f2x) * 0.5f * (float)winW;
+			const float cy = (s_touch.f1y + s_touch.f2y) * 0.5f * (float)winH;
+			const float dx = (s_touch.f1x - s_touch.f2x) * (float)winW;
+			const float dy = (s_touch.f1y - s_touch.f2y) * (float)winH;
+			const float dist = SDL_sqrtf(dx * dx + dy * dy);
+			if (s_touch.pinchDist > 1.0f) {
+				const float ratio = dist / s_touch.pinchDist;
+				if (ratio > 1.0f + PINCH_STEP_RATIO) {
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, cx, cy);
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_WHEEL, cx, cy, 0, 1.0f);
+					s_touch.pinchDist = dist;
+				} else if (ratio < 1.0f - PINCH_STEP_RATIO) {
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, cx, cy);
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_WHEEL, cx, cy, 0, -1.0f);
+					s_touch.pinchDist = dist;
+				}
+			}
+		}
+		break;
+
+	case SDL_EVENT_FINGER_UP:
+	case SDL_EVENT_FINGER_CANCELED:
+		if (event.tfinger.fingerID != s_touch.finger1 &&
+		    !((s_touch.phase == TouchState::TWO_PENDING ||
+		       s_touch.phase == TouchState::PAN ||
+		       s_touch.phase == TouchState::PINCH ||
+		       s_touch.phase == TouchState::CAMERA) &&
+		      event.tfinger.fingerID == s_touch.finger2)) {
+			break;
+		}
+		switch (s_touch.phase) {
+			case TouchState::PENDING:
+				// A CANCELED touch (incoming call, notification shade, palm
+				// rejection) must not become a committed tap — that would be a
+				// phantom select/command/rally-point click at the cancel point.
+				if (event.type == SDL_EVENT_FINGER_CANCELED) {
+					break;
+				}
+				// Clean tap: deliver the full click at the exact press position. A
+				// second tap within DOUBLE_TAP_MS and near the first carries clicks=2
+				// so the engine sees a double-click (select-all-same-type units).
+				{
+					const Uint64 now = SDL_GetTicks();
+					const float slop = gestureThresholdPx(window) * 2.0f;
+					const bool dbl =
+						s_touch.lastTapTicks != 0 &&
+						(now - s_touch.lastTapTicks) <= DOUBLE_TAP_MS &&
+						SDL_fabsf(s_touch.downX - s_touch.lastTapX) <= slop &&
+						SDL_fabsf(s_touch.downY - s_touch.lastTapY) <= slop;
+					const Uint8 clicks = dbl ? 2 : 1;
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
+					                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT, 0.0f, clicks);
+					sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
+					                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT, 0.0f, clicks);
+					// Reset after a double so a triple-tap doesn't chain; otherwise
+					// anchor this tap for the next one.
+					s_touch.lastTapTicks = dbl ? 0 : now;
+					s_touch.lastTapX = s_touch.downX;
+					s_touch.lastTapY = s_touch.downY;
+				}
+				break;
+			case TouchState::DRAGGING:
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP, px, py, SDL_BUTTON_LEFT);
+				break;
+			case TouchState::PAN:
+				// GeneralsX @android FadiLabib 07/07/2026 - Release RMB at the last
+				// pan centroid, NOT the fixed anchor. SelectionXlat's isClick() (drag
+				// tolerance 0) treats an RMB down+up at the SAME pixel as a right-click,
+				// which in regular mouse mode calls deselectAll() — so ending a pace-
+				// controlled pan at the anchor deselected the whole army on every lift.
+				// The last centroid always differs from the anchor after a real pan, so
+				// isClick sees movement and the release reads as a drag-scroll end.
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
+				                   s_touch.panLastX, s_touch.panLastY, SDL_BUTTON_RIGHT);
+				break;
+			// TWO_PENDING / PINCH / CAMERA hold no buttons — nothing to release.
+			default:
+				break;
+		}
+		s_touch.phase = TouchState::IDLE;
+		break;
+	}
+}
+
+// Called once per engine frame (not just per touch event): a perfectly
+// stationary finger produces no SDL events, so the long-press timer must be
+// polled from the frame loop or it would never fire.
+void updateTouchLongPress(SDL3Mouse *mouse, SDL_Window *window)
+{
+	playTouchScript(mouse, window);
+
+	if (s_touch.phase == TouchState::PENDING &&
+	    (SDL_GetTicks() - s_touch.downTicks) >= LONG_PRESS_MS) {
+		// No LMB was sent yet (deferred), so this is a pure right-click.
+		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
+		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
+		                   s_touch.downX, s_touch.downY, SDL_BUTTON_RIGHT);
+		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
+		                   s_touch.downX, s_touch.downY, SDL_BUTTON_RIGHT);
+		s_touch.phase = TouchState::LONGPRESSED;
+	}
+
+	// Threshold was crossed but the LMB commit was deferred (see
+	// SECOND_FINGER_GRACE_MS above) — if the grace window has passed with no
+	// second finger, this really is a single-finger drag: commit it now.
+	if (s_touch.phase == TouchState::PENDING && s_touch.thresholdCrossed &&
+	    (SDL_GetTicks() - s_touch.thresholdCrossedTicks) >= SECOND_FINGER_GRACE_MS) {
+		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
+		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
+		                   s_touch.downX, s_touch.downY, SDL_BUTTON_LEFT);
+		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.lastX, s_touch.lastY);
+		s_touch.phase = TouchState::DRAGGING;
+	}
+
+	if (s_touch.phase == TouchState::CAMERA) {
+		if (touchCameraAvailable())
+			updateTouchCamera(window);
+		return;
+	}
+
+	// Flush one frame's worth of pan travel as an RMB-scroll offset from the fixed
+	// anchor, then clear it. Sending anchor+delta (delta==0 when the fingers are
+	// still) makes the engine's velocity-joystick scroll behave like a 1:1 drag and
+	// stop the instant the fingers stop.
+	if (s_touch.phase == TouchState::PAN) {
+		float offX = s_touch.panAccumX * PAN_GAIN;
+		float offY = s_touch.panAccumY * PAN_GAIN;
+
+		// Edge-hold: keep scrolling in the drag direction when the centroid parks
+		// near a screen edge, so a map larger than one swipe stays reachable.
+		int winW = 0, winH = 0;
+		SDL_GetWindowSize(window, &winW, &winH);
+		const float marginX = EDGE_MARGIN_FRAC * (float)winW;
+		const float marginTop = EDGE_MARGIN_FRAC * (float)winH;
+		const float marginBottom = EDGE_MARGIN_BOTTOM_FRAC * (float)winH;
+		const float edgePush = EDGE_SCROLL_FRAC * (float)winW;
+		if (s_touch.panLastX < marginX)                    offX -= edgePush;
+		else if (s_touch.panLastX > (float)winW - marginX) offX += edgePush;
+		if (s_touch.panLastY < marginTop)                     offY -= edgePush;
+		else if (s_touch.panLastY > (float)winH - marginBottom) offY += edgePush;
+
+		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION,
+		                   s_touch.panX + offX, s_touch.panY + offY);
+		s_touch.panAccumX = 0.0f;
+		s_touch.panAccumY = 0.0f;
+	}
+}
+
+} // anonymous namespace
+#endif // GX_TOUCH_UI
 
 namespace {
 
@@ -189,6 +936,12 @@ void SDL3GameEngine::init(void)
 	m_IsInitialized = true;
 	m_IsActive = true;
 
+#if GX_TOUCH_UI
+	// Lifecycle events can fire outside the poll cycle on iOS; catch them
+	// immediately so rendering halts before the process is suspended.
+	SDL_AddEventWatch(iosLifecycleWatcher, nullptr);
+#endif
+
 	fprintf(stderr, "INFO: SDL3GameEngine using pre-initialized window\n");
 
 	// Call parent init to initialize game subsystems
@@ -214,7 +967,21 @@ void SDL3GameEngine::reset(void)
  */
 void SDL3GameEngine::update(void)
 {
-	pollSDL3Events();
+	{
+		WZ_PERF("events");
+		pollSDL3Events();
+	}
+#if GX_TOUCH_UI
+	// Pause sim + render while backgrounded OR inactive (see iosLifecycleWatcher).
+	// Acquiring a Metal drawable in these windows fights iOS for the layer and,
+	// across repeated suspend/switcher cycles, crashes MoltenVK. Keep polling so
+	// we still catch the resume events; just don't touch the GPU.
+	if (iosShouldPauseRendering()) {
+		WZ_PERF("paused");
+		SDL_Delay(50);
+		return;
+	}
+#endif
 	GameEngine::update();
 }
 
@@ -296,6 +1063,25 @@ void SDL3GameEngine::pollSDL3Events(void)
 				}
 				break;
 
+#if GX_TOUCH_UI
+			// App suspension/resume: mirror the desktop focus handling so audio
+			// and mouse state pause cleanly (the render gate lives in update()).
+			case SDL_EVENT_DID_ENTER_BACKGROUND:
+				m_IsActive = false;
+				if (TheMouse) {
+					TheMouse->loseFocus();
+				}
+				break;
+
+			case SDL_EVENT_DID_ENTER_FOREGROUND:
+				m_IsActive = true;
+				if (TheMouse) {
+					TheMouse->regainFocus();
+					TheMouse->refreshCursorCapture();
+				}
+				break;
+#endif
+
 			case SDL_EVENT_WINDOW_MOUSE_ENTER:
 				if (TheMouse) {
 					TheMouse->onCursorMovedInside();
@@ -328,6 +1114,14 @@ void SDL3GameEngine::pollSDL3Events(void)
 			case SDL_EVENT_MOUSE_BUTTON_DOWN:
 			case SDL_EVENT_MOUSE_BUTTON_UP:
 			case SDL_EVENT_MOUSE_WHEEL:
+#if GX_TOUCH_UI
+				// Belt-and-braces: drop SDL's own touch-synthesized mouse events.
+				// The gesture translator owns all touch->mouse conversion; double
+				// delivery would produce phantom second clicks.
+				if (event.motion.which == SDL_TOUCH_MOUSEID) {
+					break;
+				}
+#endif
 				// Fighter19 pattern: direct addSDLEvent() call with raw SDL_Event
 				// GeneralsX @refactor felipebraz 16/02/2026 Simplified event routing
 				if (TheMouse) {
@@ -337,6 +1131,20 @@ void SDL3GameEngine::pollSDL3Events(void)
 					}
 				}
 				break;
+
+#if GX_TOUCH_UI
+			case SDL_EVENT_FINGER_DOWN:
+			case SDL_EVENT_FINGER_MOTION:
+			case SDL_EVENT_FINGER_UP:
+			case SDL_EVENT_FINGER_CANCELED:
+				if (TheMouse && m_SDLWindow) {
+					SDL3Mouse* mouse = dynamic_cast<SDL3Mouse*>(TheMouse);
+					if (mouse) {
+						handleTouchEvent(mouse, m_SDLWindow, event);
+					}
+				}
+				break;
+#endif
 
 			case SDL_EVENT_WINDOW_RESIZED:
 				handleWindowEvent(event.window);
@@ -349,6 +1157,16 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 		updateTextInputState();
 	}
+
+#if GX_TOUCH_UI
+	// Poll the long-press timer every frame; a stationary finger emits no events.
+	if (TheMouse && m_SDLWindow) {
+		SDL3Mouse* touchMouse = dynamic_cast<SDL3Mouse*>(TheMouse);
+		if (touchMouse) {
+			updateTouchLongPress(touchMouse, m_SDLWindow);
+		}
+	}
+#endif
 }
 
 // GeneralsX @bugfix felipebraz 01/04/2026 Enable SDL text input only while an entry gadget owns focus.

@@ -165,6 +165,7 @@ public:
 	Bool isInGame() const; // Includes Shell Game
 	Bool isInLanGame() const;
 	Bool isInSinglePlayerGame() const;
+	Bool isCoopCampaign() const { return m_wzCoopCampaign; }	///< Warpzone: a campaign mission played in a LAN game
 	Bool isInSkirmishGame() const;
 	Bool isInReplayGame() const;
 	Bool isInInternetGame() const;
@@ -412,6 +413,7 @@ public:
 
 	/// @todo remove this hack
 	Bool m_startNewGame;
+	Bool m_wzCoopCampaign;	///< Warpzone co-op campaign (set by startNewGame)
 	WindowLayout *m_background;
 
 	Object* m_objList;																			///< All of the objects in the world.

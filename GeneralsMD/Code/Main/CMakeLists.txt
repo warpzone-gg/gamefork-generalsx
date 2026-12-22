@@ -1,9 +1,15 @@
-add_executable(z_generals WIN32)
-
-# Use a binary name that doesn't conflict with original game.
-# GeneralsX @build BenderAI 15/02/2026 Linux branding update
-# GeneralsX @build fbraz3 19/08/2026 Standardize executable name across all platforms
-set_target_properties(z_generals PROPERTIES OUTPUT_NAME GeneralsXZH)
+# Android (after fadi-labib/Generals-Android): SDL3's SDLActivity loads the game as
+# libmain.so and calls its SDL_main; SDL3Main.cpp sends stdout/stderr to logcat.
+if(ANDROID)
+    add_library(z_generals SHARED)
+    set_target_properties(z_generals PROPERTIES OUTPUT_NAME "main")
+    target_link_libraries(z_generals PRIVATE log android)
+else()
+    add_executable(z_generals WIN32)
+    # Use a binary name that doesn't conflict with original game.
+    # GeneralsX @build fbraz3 19/08/2026 Standardize executable name across all platforms
+    set_target_properties(z_generals PROPERTIES OUTPUT_NAME GeneralsXZH)
+endif()
 
 # GeneralsX @build BenderAI 13/02/2026 Windows-specific libraries
 if(WIN32)

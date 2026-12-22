@@ -29,6 +29,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"
+#include "Common/WarpzoneServices.h"
 #include <cstdio>
 #ifndef _WIN32
 #include <filesystem>     // std::filesystem for Linux directory operations
@@ -630,6 +631,9 @@ SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 
 	// close the file
 	xferSave.close();
+
+	// Warpzone: store the save with the account and upload it
+	Warpzone::onGameSaved( filename, filepath, desc );
 
 	return SaveResult( SC_OK, filename );
 

@@ -1,0 +1,24 @@
+#!/bin/sh
+# midl.exe stand-in for the clang-cl cross build: the same IDL through widl,
+# with Wine's IDL files (widl cannot read the Windows SDK's). Usage as in EABrowserDispatch/CMakeLists.txt:
+#   midl.exe <file.idl> /header <out.h> /iid <out_i.c>
+here="$(cd "$(dirname "$0")/../.." && pwd)"
+wine="$here/.toolchain/wine/include/wine/windows"
+idl="$1"; shift
+h=""; iid=""; tlb=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	/header) h="$2"; shift ;;
+	/iid) iid="$2"; shift ;;
+	/tlb) tlb="$2"; shift ;;
+	esac
+	shift
+done
+idl="$(printf '%s' "$idl" | tr '\\' /)"
+set -e
+w="$here/.toolchain/bin/i686-w64-mingw32-widl"
+inc="-I$wine -I$(dirname "$idl")"
+[ -n "$h" ] && "$w" --win32 $inc -D__WIDL__ -h -o "$h" "$idl"
+[ -n "$iid" ] && "$w" --win32 $inc -D__WIDL__ -u -o "$iid" "$idl"
+[ -n "$tlb" ] && "$w" --win32 $inc -L"$here/.toolchain/wine/lib/wine/i386-windows" -D__WIDL__ -t -o "$tlb" "$idl"
+exit 0

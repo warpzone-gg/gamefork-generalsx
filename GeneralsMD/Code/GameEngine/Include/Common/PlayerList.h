@@ -160,6 +160,7 @@ public:
 
 	Int getSlotIndex(Int playerIndex) const;
 	Player *getPlayerFromSlotIndex(Int slotIndex) const;
+	void mapCoopSlots(const GameInfo& gameInfo, Player *player);	///< Warpzone co-op campaign: every human slot plays this player
 
 protected:
 

@@ -27,6 +27,8 @@
 // Author: Michael S. Booth, April 2001
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/SplitScreen.h"
+#include "Common/WarpzoneServices.h"
 
 #include "Common/ActionManager.h"
 #include "Common/AudioAffect.h"
@@ -111,6 +113,7 @@
 #include "GameNetwork/GameSpy/GameResultsThread.h"
 
 #include "Common/version.h"
+#include "Common/WarpzonePerf.h"
 
 
 //-------------------------------------------------------------------------------------------------
@@ -575,6 +578,8 @@ void GameEngine::init()
 
 		// special-case: parse command-line parameters after loading global data
 		CommandLine::parseCommandLineForEngineInit();
+		Warpzone::applyCommandLine();
+		SplitScreen::applyGlobals();
 
 		// doesn't require resets so just create a single instance here.
 		TheGameLODManager = MSGNEW("GameEngineSubsystem") GameLODManager;
@@ -759,6 +764,25 @@ void GameEngine::init()
 #if defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
 		ini.loadFileDirectory("Data\\INI\\CommandMapDemo", INI_LOAD_MULTIFILE, nullptr, INI::LoadFlags_SearchSubDirs); // Added in Zero Hour
 #endif
+
+		// Warpzone: the player's own key bindings (CommandMap.ini in the user data folder, the
+		// account's: they follow it to other machines), CommandMap blocks over the stock ones
+		{
+			AsciiString userMap = TheGlobalData->getPath_UserData();
+			userMap.concat("CommandMap.ini");
+			if (TheLocalFileSystem && TheLocalFileSystem->doesFileExist(userMap.str()))
+			{
+				try
+				{
+					ini.load(userMap, INI_LOAD_MULTIFILE, nullptr);
+					fprintf(stderr, "[warpzone] key bindings from %s\n", userMap.str());
+				}
+				catch (...)
+				{
+					fprintf(stderr, "[warpzone] %s could not be read, stock key bindings\n", userMap.str());
+				}
+			}
+		}
 
 		TheMetaMap->generateMetaMap();
 		TheMetaMap->verifyMetaMap();
@@ -950,6 +974,10 @@ Bool GameEngine::canUpdateGameLogic(UnsignedInt logicTimeQueryFlags)
 	TheFramePacer->setTimeFrozen(isTimeFrozen());
 	TheFramePacer->setGameHalted(isGameHalted());
 
+	// Warpzone: a spectator's live replay waits until the stream has every command of the frame
+	if (TheRecorder != nullptr && !TheRecorder->liveFrameReady())
+		return false;
+
 	if (TheNetwork != nullptr)
 	{
 		return canUpdateNetworkGameLogic();
@@ -1027,20 +1055,38 @@ void GameEngine::update()
 {
 	USE_PERF_TIMER(GameEngine_update)
 	{
+		WZ_PERF("warpzone");
+		Warpzone::update();
+		SplitScreen::update();
+	}
+	{
 		{
 			// VERIFY CRC needs to be in this code block.  Please to not pull TheGameLogic->update() inside this block.
 			VERIFY_CRC
 
-			TheRadar->UPDATE();
+			{
+				WZ_PERF("radar");
+				TheRadar->UPDATE();
+			}
 
 			/// @todo Move audio init, update, etc, into GameClient update
 
-			TheAudio->UPDATE();
-			TheGameClient->UPDATE();
-			TheMessageStream->propagateMessages();
+			{
+				WZ_PERF("audio");
+				TheAudio->UPDATE();
+			}
+			{
+				WZ_PERF("client");
+				TheGameClient->UPDATE();
+			}
+			{
+				WZ_PERF("messages");
+				TheMessageStream->propagateMessages();
+			}
 
 			if (TheNetwork != nullptr)
 			{
+				WZ_PERF("network");
 				TheNetwork->UPDATE();
 			}
 
@@ -1052,9 +1098,65 @@ void GameEngine::update()
 #endif
 		}
 
+		// Warpzone: report a network game whose logic stops advancing (stall diagnosis), once per frame.
+		if (TheNetwork != nullptr)
+		{
+			static UnsignedInt s_frame = 0, s_since = 0, s_reported = 0;
+			const UnsignedInt now = timeGetTime();
+			static UnsignedInt s_lastPrint = 0;
+			if (getenv("CNC_FRAME_LOG") && now - s_lastPrint > 10000)
+			{
+				s_lastPrint = now;
+				fprintf(stderr, "frame %u inGame %d loading %d frameDataReady %d stalling %d\n", TheGameLogic->getFrame(),
+					(int)TheGameLogic->isInGame(), (int)TheGameLogic->isLoadingMap(), (int)TheNetwork->isFrameDataReady(), (int)TheNetwork->isStalling());
+			}
+			if (TheGameLogic->getFrame() != s_frame) { s_frame = TheGameLogic->getFrame(); s_since = now; }
+			else if (now - s_since > 5000 && s_reported != s_frame)
+			{
+				s_reported = s_frame;
+				fprintf(stderr, "Logic stuck at frame %u: inGame %d loading %d frameDataReady %d stalling %d paused %d timeFrozen %d\n", s_frame,
+					(int)TheGameLogic->isInGame(), (int)TheGameLogic->isLoadingMap(),
+					(int)TheNetwork->isFrameDataReady(), (int)TheNetwork->isStalling(), (int)TheGameLogic->isGamePaused(),
+					(int)TheFramePacer->isTimeFrozen());
+			}
+		}
+
+		// Warpzone: a rejoiner simulates the recorded frames of the running game as fast as it can,
+		// a few hundred milliseconds of logic per rendered frame.
+		if (TheNetwork != nullptr && TheNetwork->isCatchingUp() && TheGameLogic->isInGame() && !TheGameLogic->isLoadingMap()
+			&& TheGameLogic->getFrame() > 1)
+		{
+			const UnsignedInt start = timeGetTime();
+			while (TheNetwork->isCatchingUp() && timeGetTime() - start < 250)
+			{
+				if (!canUpdateGameLogic(FramePacer::IgnoreFrozenTime))
+					break;
+				TheGameLogic->UPDATE();
+				TheMessageStream->propagateMessages();
+				TheNetwork->UPDATE();
+			}
+		}
+
+		// Warpzone: a spectator who joined a running game (or fell behind) catches up with the stream
+		// the same way, keeping about a second behind it.
+		if (TheNetwork == nullptr && TheRecorder != nullptr && TheRecorder->liveFramesBehind() > 2 * LOGICFRAMES_PER_SECOND
+			&& TheGameLogic->isInGame() && !TheGameLogic->isLoadingMap() && TheGameLogic->getFrame() > 1)
+		{
+			const UnsignedInt start = timeGetTime();
+			while (TheRecorder->liveFramesBehind() > LOGICFRAMES_PER_SECOND && timeGetTime() - start < 250)
+			{
+				TheGameLogic->preUpdate();
+				if (TheGameLogic->isGamePaused())
+					break;
+				TheGameLogic->UPDATE();
+				TheMessageStream->propagateMessages();	// the frame's CRC message, as in a normal frame
+			}
+		}
+
 		// TheSuperHackers @info Ignores frozen time because the script engine needs updating in the logic update regardless.
 		if (canUpdateGameLogic(FramePacer::IgnoreFrozenTime))
 		{
+			WZ_PERF("logic");
 			TheGameLogic->UPDATE();
 
 			if (!TheFramePacer->isTimeFrozen())
@@ -1148,7 +1250,11 @@ void GameEngine::execute()
 			// also throttles the input sampling rate. A low FPS cap therefore makes the mouse feel
 			// laggy (hard to click moving units) even though the fixed 30 Hz simulation is unchanged.
 			// See RenderFpsPreset::s_fpsValues in FrameRateLimit.cpp for the full explanation.
-			TheFramePacer->update();
+			{
+				WZ_PERF("pace");
+				TheFramePacer->update();
+			}
+			WarpzonePerf::frameEnd();
 
 			// NOTE: TheDisplay->draw() is called via TheGameClient->UPDATE() above.
 			// GameClient::update() dispatches TheDisplay->DRAW() each frame.
@@ -1165,6 +1271,14 @@ void GameEngine::execute()
 #endif
 
 	}
+
+	// Warpzone: a match still running when the game is closed is kept as a replay too
+	// (stopRecording finishes the file and archives it).
+	if (TheRecorder && TheRecorder->getMode() == RECORDERMODETYPE_RECORD)
+		TheRecorder->stopRecording();
+
+	// Warpzone: in warp mode the running game is saved for the next warp; uploads finish
+	Warpzone::onEngineQuit();
 }
 
 /** -----------------------------------------------------------------------------------------------

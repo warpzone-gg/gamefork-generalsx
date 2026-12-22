@@ -54,4 +54,8 @@ public:
 
 	// GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Test if an IPv4 address belongs to a real active local network adapter (excluding loopback).
 	static Bool isRealLocalInterfaceAddress(UnsignedInt ip);
+
+	// Warpzone: loopback address 127.0.0.N of multi client instance N on POSIX (CNC_INSTANCE=N),
+	// 0 otherwise. In that mode LAN binds to it and "broadcasts" go to 127.0.0.1..8.
+	static UnsignedInt multiInstanceLoopbackIP();
 };

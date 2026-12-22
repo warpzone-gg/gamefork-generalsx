@@ -32,6 +32,7 @@
 #include "Common/GameMemory.h"
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
+#include "Common/Money.h"
 #include "Common/PlayerList.h"
 #include "Common/Team.h"
 #include "Common/ThingFactory.h"
@@ -55,6 +56,7 @@
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameClient/TerrainVisual.h"
+#include <algorithm>
 
 
 #define USE_DOZER 1
@@ -961,7 +963,7 @@ void AISkirmishPlayer::update()
 /**
  * Adjusts the build list to match the starting position.
  */
-void AISkirmishPlayer::adjustBuildList(BuildListInfo *list)
+void AISkirmishPlayer::adjustBuildList(BuildListInfo *list, Bool keepCommandCenter)
 {
 	Bool foundStart = false;
 	Coord3D startPos;
@@ -977,11 +979,23 @@ void AISkirmishPlayer::adjustBuildList(BuildListInfo *list)
 			if (obj->isKindOf(KINDOF_COMMANDCENTER)) {
 				foundStart = true;
 				startPos = *obj->getPosition();
+				if (keepCommandCenter)
+					break; // Warpzone: AI takeover of a running base keeps it.
 				m_player->onStructureUndone(obj);
 				TheAI->pathfinder()->removeObjectFromPathfindMap(obj);
 				TheGameLogic->destroyObject(obj);
 				break;
 			}
+		}
+	}
+	if (!foundStart && keepCommandCenter) {
+		// Warpzone: the human lost their command center; the base belongs at their start position.
+		AsciiString waypointName;
+		waypointName.format("Player_%d_Start", m_player->getMpStartIndex() + 1);
+		const Waypoint *waypoint = TheTerrainLogic->getWaypointByName(waypointName);
+		if (waypoint) {
+			foundStart = true;
+			startPos = *waypoint->getLocation();
 		}
 	}
 	if (!foundStart) {
@@ -1106,6 +1120,57 @@ void AISkirmishPlayer::newMap()
 			info->incrementNumRebuilds(); // the initial build in the normal build list consumes a rebuild, so add one.
 		}
 	}
+}
+
+//----------------------------------------------------------------------------------------------------------
+/**
+ * Warpzone: like newMap(), but for a base a human built during the game: the side's skirmish build
+ * list is adjusted to our start position, each entry claims an existing structure of ours with the
+ * same template (nearest first) and nothing is built for free.
+ */
+void AISkirmishPlayer::takeOverRunningBase()
+{
+	AsciiString mySide = m_player->getSide();
+	const AISideBuildList *build = TheAI->getAiData()->m_sideBuildLists;
+	while (build && build->m_side != mySide)
+		build = build->m_next;
+	if (build == nullptr)
+		return;
+
+	BuildListInfo *buildList = build->m_buildList->duplicate();
+	adjustBuildList(buildList, TRUE);
+	m_player->setBuildList(buildList);
+
+	std::vector<ObjectID> claimed;
+	for (BuildListInfo *info = m_player->getBuildList(); info; info = info->getNext())
+	{
+		info->incrementNumRebuilds();
+		if (info->getTemplateName().isEmpty())
+			continue;
+		Object *best = nullptr;
+		Real bestDistSqr = 0.0f;
+		for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject())
+		{
+			if (obj->getControllingPlayer() != m_player || obj->getTemplate()->getName() != info->getTemplateName())
+				continue;
+			if (std::find(claimed.begin(), claimed.end(), obj->getID()) != claimed.end())
+				continue;
+			const Real dx = obj->getPosition()->x - info->getLocation()->x;
+			const Real dy = obj->getPosition()->y - info->getLocation()->y;
+			const Real distSqr = dx*dx + dy*dy;
+			if (best == nullptr || distSqr < bestDistSqr)
+			{
+				best = obj;
+				bestDistSqr = distSqr;
+			}
+		}
+		if (best)
+		{
+			claimed.push_back(best->getID());
+			info->setObjectID(best->getID());
+		}
+	}
+	computeCenterAndRadiusOfBase(&m_baseCenter, &m_baseRadius);
 }
 
 //----------------------------------------------------------------------------------------------------------

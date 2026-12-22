@@ -27,6 +27,7 @@
 // Author: Matthew D. Campbell, February 2002
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "GameNetwork/WarpzoneRejoin.h"
 
 #include "Common/AudioEventRTS.h"
 #include "Common/GameAudio.h"
@@ -85,7 +86,8 @@ public:
 	virtual Bool hasBeenDefeated(Player *player) override;							///< has a specific player and his allies lost?
 	virtual Bool hasSinglePlayerBeenDefeated(Player *player) override;	///< has a specific player lost?
 
-	virtual void cachePlayerPtrs() override;											///< players have been created - cache the ones of interest
+	virtual void cachePlayerPtrs() override;
+	virtual void localPlayerChanged() override;											///< players have been created - cache the ones of interest
 
 	virtual Bool isLocalAlliedVictory() override;								///< convenience function
 	virtual Bool isLocalAlliedDefeat() override;									///< convenience function
@@ -179,6 +181,8 @@ void VictoryConditions::update()
 {
 	if (!TheRecorder->isMultiplayer() || (m_localSlotNum < 0 && !m_isObserver))
 		return;
+	if (TheGameLogic->isCoopCampaign())
+		return; // Warpzone co-op campaign: the mission's scripts decide victory and defeat
 
 	// Check for a single winning alliance
 	if (!m_singleAllianceRemaining)
@@ -187,6 +191,7 @@ void VictoryConditions::update()
 		{
 			m_singleAllianceRemaining = true; // don't check again
 			m_endFrame = TheGameLogic->getFrame();
+			WarpzoneRejoin::deleteTicket(); // Warpzone: the game is decided, nothing left to rejoin
 
 			Player* victoriousPlayer = findFirstUndefeatedPlayer();
 
@@ -242,6 +247,7 @@ void VictoryConditions::update()
 				//MessageBoxOk(TheGameText->fetch("GUI:Defeat"), TheGameText->fetch("GUI:LocalDefeat"), nullptr);
 			}
 			m_localPlayerDefeated = true;	// don't check again
+			WarpzoneRejoin::deleteTicket(); // Warpzone: nothing left to rejoin
 			TheRadar->forceOn(localPlayer->getPlayerIndex(), TRUE);
 			SetInGameChatType( INGAME_CHAT_EVERYONE ); // can't chat to allies after death.  Only to other observers.
 		}
@@ -367,7 +373,8 @@ void VictoryConditions::cachePlayerPtrs()
 	{
 		Player *player = ThePlayerList->getNthPlayer(i);
 		DEBUG_LOG(("Checking whether to cache player %d - [%ls], house [%ls]", i, player?player->getPlayerDisplayName().str():L"<NOBODY>", (player&&player->getPlayerTemplate())?player->getPlayerTemplate()->getDisplayName().str():L"<NONE>"));
-		if (player && player != ThePlayerList->getNeutralPlayer() && player->getPlayerTemplate() && player->getPlayerTemplate() != civTemplate && !player->isPlayerObserver())
+		if (player && player != ThePlayerList->getNeutralPlayer() && player->getPlayerTemplate() && player->getPlayerTemplate() != civTemplate && !player->isPlayerObserver()
+			&& !player->isArchonFollower()) // Warpzone archon mode: the shared army is the commander's
 		{
 			DEBUG_LOG(("Caching player"));
 			m_players[playerCount] = player;
@@ -386,6 +393,15 @@ void VictoryConditions::cachePlayerPtrs()
 		m_localPlayerDefeated = true;	// if we have no local player, don't check for defeat
 		m_isObserver = true;
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void VictoryConditions::localPlayerChanged()
+{
+	m_localSlotNum = -1;
+	m_isObserver = false;
+	m_localPlayerDefeated = false;
+	cachePlayerPtrs();
 }
 
 //-------------------------------------------------------------------------------------------------

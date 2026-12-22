@@ -53,6 +53,9 @@ public:	// AIPlayer interface methods.
 
 	virtual void newMap() override;											///< New map loaded call.
 
+	/// Warpzone: take over a human player's running base (dropped from a multiplayer game).
+	void takeOverRunningBase();
+
 	/// Invoked when a unit I am training comes into existence
 	virtual void onUnitProduced( Object *factory, Object *unit ) override;
 
@@ -97,7 +100,7 @@ protected:
 	virtual void processTeamBuilding() override;		///< do team-building behaviors
 
 protected:
-	void adjustBuildList(BuildListInfo *list);
+	void adjustBuildList(BuildListInfo *list, Bool keepCommandCenter = false);
 	Int getMyEnemyPlayerIndex();
 	void acquireEnemy();
 

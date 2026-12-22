@@ -65,6 +65,7 @@
 #include "WW3D2/colorspace.h"
 
 #include "WW3D2/shdlib.h"
+#include "Common/WarpzonePerf.h"
 
 ///////////////////////////////////////////////////////////////////////////////
 // DEFINITIONS ////////////////////////////////////////////////////////////////
@@ -847,44 +848,69 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
 {
 	// TheSuperHackers @bugfix Now always prepares shadows to guarantee correct state before doing any
 	// shadow draw calls. Originally just drawing shadows for trees would not properly prepare shadows.
+	{ WZ_PERF("s.prepShadows");
 	PrepareShadows();
+	}
 
 	//don't draw shadows in this mode because they interfere with destination alpha or are invisible (wireframe)
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+	{
+		WZ_PERF("s.decalShadows");
 		DoShadows(rinfo, false);	//draw all non-stencil shadows (decals) since they fall under other objects.
+	}
 
+	{ WZ_PERF("s.meshFlush");
 	TheDX8MeshRenderer.Flush();	//draw all non-translucent objects.
+	}
 
 	//draw all non-translucent objects which were separated because they are hidden and need custom rendering.
 #ifdef USE_NON_STENCIL_OCCLUSION
 	flushOccludedObjects(rinfo);
 #else
 	if (Renderer::Has_Stencil())
+	{
+		WZ_PERF("s.occluded");
 		flushOccludedObjectsIntoStencil(rinfo);
+	}
 #endif
 
 	// (gth) CNC3 Flush the shader meshes
 	SHD_FLUSH;
 
 	// Draw the trees last so they alpha blend onto everything correctly.
+	{ WZ_PERF("s.trees");
 	DoTrees(rinfo);
+	}
 
 	//don't draw shadows in this mode because they interfere with destination alpha
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+	{
+		WZ_PERF("s.stencilShadows");
 		DoShadows(rinfo, true);	//draw all stencil shadows
+	}
 
+	{ WZ_PERF("s.staticSort");
 	WW3D::Render_And_Clear_Static_Sort_Lists(rinfo);	//draws things like water
+	}
 
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+	{
+		WZ_PERF("s.translucent");
 		flushTranslucentObjects(rinfo);	//draw all translucent meshes which don't need per-polygon sorting.
+	}
 
 	{
+		WZ_PERF("s.particles");
 		//USE_PERF_TIMER(translucentRender)
 
 		//don't draw transparent in this mode because they interfere with destination alpha
 		if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+		{
+			WZ_PERF("p.do");
 			DoParticles(rinfo);	//queue up particles for rendering.
+		}
 
+		WZ_PERF("p.sorted");
 		SortingRendererClass::Flush();	//draw sorted translucent polygons like particles.
 	}
 	TheDX8MeshRenderer.Clear_Pending_Delete_Lists();
@@ -982,6 +1008,7 @@ void RTS3DScene::Render(RenderInfoClass & rinfo)
 		if (m_customPassMode == SCENE_PASS_DEFAULT)
 		{
 			//Regular rendering pass with no effects
+			WZ_PERF("scene");
 			updatePlayerColorPasses();///@todo: this probably doesn't need to be done each frame.
 			updateFixedLightEnvironments(rinfo);
 			Customized_Render(rinfo);
@@ -1115,6 +1142,7 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
 #define USE_LIGHT_ENV 1
 
    if (!Visibility_Checked) {
+      WZ_PERF("s.visibility");
       // set the visibility bit in all render objects in all layers.
 	   Visibility_Check(&rinfo.Camera);
 #ifdef USE_NON_STENCIL_OCCLUSION
@@ -1126,6 +1154,7 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
 
 	RefRenderObjListIterator it(&UpdateList);
 	// allow all objects in the update list to do their "every frame" processing
+	{ WZ_PERF("s.frameUpdate");
 	for (it.First(); !it.Is_Done(); it.Next()) {
 		RenderObjClass * robj = it.Peek_Obj();
 		if (robj->Class_ID() == RenderObjClass::CLASSID_TILEMAP)
@@ -1137,10 +1166,12 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
 			it.Peek_Obj()->On_Frame_Update();
 		}
 	}
+	}
 
 	//terrain needs to be rendered first
 	if (terrainObject)	// Don't check visibility - terrain is always visible. jba.
 	{
+		WZ_PERF("s.terrain");
 		robj=terrainObject;
 		rinfo.light_environment = nullptr;		// Terrain is self lit.
 		rinfo.Camera.Set_User_Data(this);	//pass the scene to terrain via user data.
@@ -1170,6 +1201,7 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
 #endif
 
 	// loop through all render objects in the list:
+	WZ_PERF("s.objects");
 	for (it.First(&RenderList); !it.Is_Done();)
 	{
 		// get the render object

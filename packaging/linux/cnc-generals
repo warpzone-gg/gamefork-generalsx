@@ -1,0 +1,224 @@
+#!/bin/sh
+# Starts GeneralsX (the open-source Command & Conquer: Generals engine) on the
+# player's own game files: Generals (--game generals) or Zero Hour (--game zh).
+#
+# Game files come from the Warpzone launcher (WARPZONE_DATA_GENERALS /
+# WARPZONE_DATA_ZEROHOUR), from --data <folder>, or from the last folder used.
+# The Steam Zero Hour folder carries the base game in ZH_Generals/, so Zero Hour
+# needs nothing else. Settings, saves, replays and the player's maps are in the
+# Warpzone player's folder (the engine asks libwarpzone); logs in
+# ~/.local/share/cnc-generals/logs.
+here="$(cd "$(dirname "$0")" && pwd)"
+home="${XDG_DATA_HOME:-$HOME/.local/share}/cnc-generals"
+mkdir -p "$home/logs"
+version="$(cat "$here/VERSION" 2>/dev/null)"
+
+game=zh
+data=""
+other=""
+# --game, --data and --split <players> (split screen) are ours, anywhere; the rest goes to the engine (which reads
+# --warpzone-warp, --warpzone-players and --warpzone-handoff itself).
+n=$#
+prev=""
+while [ $n -gt 0 ]; do
+	a="$1"; shift; n=$((n - 1))
+	case "$a" in
+	--game|--data|--split)
+		v=""
+		[ $n -gt 0 ] && { v="$1"; shift; n=$((n - 1)); }
+		case "$a" in
+		--game) game="$v" ;;
+		--data) data="$v" ;;
+		--split) CNC_SPLIT_START="$v" ;;
+		esac ;;
+	--game=*) game="${a#--game=}" ;;
+	--data=*) data="${a#--data=}" ;;
+	*)
+		# bot match output files are relative to where we were started, not the game folder
+		case "$prev" in -botOut|-botReplay) case "$a" in /*) ;; *) a="$PWD/$a" ;; esac ;; esac
+		set -- "$@" "$a" ;;
+	esac
+	prev="$a"
+done
+
+case "$game" in
+generals) title="Command & Conquer: Generals"; bin=GeneralsX; key=generals
+	[ -z "$data" ] && data="${WARPZONE_DATA_GENERALS:-}"
+	sig=INI.big ;;
+zh|zerohour) game=zh; title="Command & Conquer: Generals - Zero Hour"; bin=GeneralsXZH; key=zerohour
+	[ -z "$data" ] && data="${WARPZONE_DATA_ZEROHOUR:-}"
+	sig=INIZH.big ;;
+*) echo "cnc-generals: unknown --game '$game' (generals or zh)" >&2; exit 2 ;;
+esac
+[ -z "$data" ] && [ -f "$home/data-$key" ] && data="$(cat "$home/data-$key")"
+
+say() {
+	echo "cnc-generals: $*" >&2
+	if command -v zenity >/dev/null 2>&1 && [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
+		zenity --error --title "$title (GeneralsX)" --text "$*" >/dev/null 2>&1
+	fi
+}
+
+# find FILE case-insensitively directly in $1
+pick() { find "$1" -maxdepth 1 -iname "$2" -print 2>/dev/null | head -1; }
+
+if [ -z "$data" ] || [ ! -d "$data" ]; then
+	say "$title game files not found. Start the game from the Warpzone launcher and pick your game folder, or run: $0 --game $game --data /path/to/the/game"
+	exit 2
+fi
+data="$(cd "$data" && pwd)"
+if [ -z "$(pick "$data" "$sig")" ]; then
+	say "No $title found in $data (expected $sig there)."
+	exit 2
+fi
+printf '%s\n' "$data" > "$home/data-$key"
+
+if [ "$game" = zh ]; then
+	export CNC_GENERALS_ZH_PATH="$data"
+	# The base game: Steam's ZH_Generals/ inside Zero Hour, else the Generals
+	# folder the launcher or an earlier run knows.
+	base="$(find "$data" -maxdepth 1 -iname zh_generals -type d 2>/dev/null | head -1)"
+	[ -z "$base" ] && base="${WARPZONE_DATA_GENERALS:-}"
+	[ -z "$base" ] && [ -f "$home/data-generals" ] && base="$(cat "$home/data-generals")"
+	[ -n "$base" ] && [ -d "$base" ] && export CNC_GENERALS_PATH="$base"
+	# the base game can be started from the main menu (GENERALS) when its files are there
+	[ -n "$base" ] && [ -d "$base" ] && [ -n "$(pick "$base" INI.big)" ] && other="$base"
+else
+	export CNC_GENERALS_PATH="$data"
+	# Zero Hour can be started from the main menu (ZERO HOUR) when its files are known
+	zhd="${WARPZONE_DATA_ZEROHOUR:-}"
+	[ -z "$zhd" ] && [ -f "$home/data-zerohour" ] && zhd="$(cat "$home/data-zerohour")"
+	[ -n "$zhd" ] && [ -d "$zhd" ] && [ -n "$(pick "$zhd" INIZH.big)" ] && other="$zhd"
+fi
+# One catalog entry for both games (WarpzoneGameSwitch.h): the engine quits with 110
+# (to Generals) or 111 (to Zero Hour) and this script starts the other game.
+unset CNC_SWITCH_GAME
+if [ -n "${other:-}" ]; then
+	[ "$game" = zh ] && export CNC_SWITCH_GAME=generals || export CNC_SWITCH_GAME=zh
+fi
+
+exe="$here/$bin"
+# macOS: each game is an app bundle (GeneralsX's own layout); its run.sh sets up
+# MoltenVK, DXVK and the libraries and keeps the engine's exit code.
+[ "$(uname -s)" = Darwin ] && exe="$here/$bin.app/Contents/MacOS/run.sh"
+export LD_LIBRARY_PATH="$here/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export DXVK_WSI_DRIVER=SDL3
+# GeneralsX's fallback fonts (Liberation) for systems without Arial
+export GX_BUNDLE_FONTS="$here/fonts"
+export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-error}"
+export DXVK_LOG_PATH="${DXVK_LOG_PATH:-$home/logs}"
+[ -f "$here/dxvk.conf" ] && [ -z "${DXVK_CONFIG_FILE:-}" ] && export DXVK_CONFIG_FILE="$here/dxvk.conf"
+# Mesa's software Vulkan (lavapipe) crashes some LLVM versions at load time and
+# is never what a player wants when a GPU driver is there: use only hardware
+# drivers unless the player chose otherwise (GeneralsX does the same).
+if [ -z "${VK_DRIVER_FILES:-}${VK_ICD_FILENAMES:-}" ]; then
+	hw=""
+	for f in /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json; do
+		[ -f "$f" ] || continue
+		case "$(basename "$f" | tr 'A-Z' 'a-z')" in
+		*lvp*|*lavapipe*|*softpipe*|*llvmpipe*) ;;
+		*) hw="${hw:+$hw:}$f" ;;
+		esac
+	done
+	[ -n "$hw" ] && export VK_DRIVER_FILES="$hw"
+fi
+
+log="$home/logs/$game-$(date +%Y%m%d-%H%M%S).log"
+# keep the newest 20 logs per game
+ls -t "$home"/logs/"$game"-*.log 2>/dev/null | tail -n +21 | while read -r f; do rm -f "$f"; done
+
+# The engine runs in the game folder, as the original did (loose files in
+# Data/ are found relative to it).
+cd "$data" || exit 1
+start=$(date +%s)
+bot=""
+for a in "$@"; do [ "$a" = "-botMatch" ] && bot=1; done
+if [ -n "$bot" ]; then
+	# Headless AI-vs-AI bot match: the result (JSON) goes to stdout, the engine's
+	# chatter to the log. Exit 0 = decided, 2 = time limit, 1 = bad arguments.
+	"$exe" -headless "$@" 2> "$log"
+	rc=$?
+	[ $rc -le 2 ] || [ $rc -eq 130 ] || [ $rc -eq 143 ] && exit $rc
+else
+	# Split screen (the main menu's SPLIT SCREEN button, or --split N): one game process
+	# per player, each a window in its own tile of the screen, joined in a LAN game on
+	# this machine (CNC_INSTANCE=i -> 127.0.0.i). The engine asks for it by quitting with
+	# exit code 100 + players (101 = back to one screen). Closing player 1 ends the session.
+	players=1
+	case "${CNC_SPLIT_START:-}" in [2-8]) players=$CNC_SPLIT_START ;; esac
+	while :; do
+		if [ "$players" -le 1 ]; then
+			"$exe" "$@" > "$log" 2>&1
+			rc=$?
+		else
+			pids=""
+			i=2
+			while [ $i -le "$players" ]; do
+				CNC_INSTANCE=$i CNC_SPLIT=$i/$players "$exe" "$@" > "${log%.log}-p$i.log" 2>&1 &
+				pids="$pids $!"
+				i=$((i + 1))
+			done
+			CNC_INSTANCE=1 CNC_SPLIT=1/$players "$exe" "$@" > "$log" 2>&1
+			rc=$?
+			# player 1 left: the other players' windows close with it
+			for p in $pids; do kill "$p" 2>/dev/null; done
+			sleep 2
+			for p in $pids; do kill -9 "$p" 2>/dev/null; done
+			wait 2>/dev/null
+		fi
+		if [ $rc -ge 101 ] && [ $rc -le 108 ]; then
+			players=$((rc - 100))
+			log="$home/logs/$game-$(date +%Y%m%d-%H%M%S).log"
+			# the launcher's one-shot arguments (join a room, warp) are spent: keep the player
+			n=$#; keep=""; drop=""
+			while [ $n -gt 0 ]; do
+				a="$1"; shift; n=$((n - 1))
+				if [ -n "$keep" ]; then set -- "$@" "$a"; keep=""; continue; fi
+				case "$a" in
+				--warpzone-players) keep=1; drop=""; set -- "$@" "$a" ;;
+				--warpzone-*) drop=1 ;;
+				-*) drop=""; set -- "$@" "$a" ;;
+				*) [ -z "$drop" ] && set -- "$@" "$a" ;;
+				esac
+			done
+			continue
+		fi
+		break
+	done
+	if { [ $rc -eq 110 ] || [ $rc -eq 111 ]; } && [ -n "$other" ]; then
+		# GENERALS / ZERO HOUR in the main menu: the other game, without the launcher's
+		# one-shot arguments (join a room, warp); the player stays
+		n=$#; keep=""; drop=""
+		while [ $n -gt 0 ]; do
+			a="$1"; shift; n=$((n - 1))
+			if [ -n "$keep" ]; then set -- "$@" "$a"; keep=""; continue; fi
+			case "$a" in
+			--warpzone-players) keep=1; drop=""; set -- "$@" "$a" ;;
+			--warpzone-*) drop=1 ;;
+			-*) drop=""; set -- "$@" "$a" ;;
+			*) [ -z "$drop" ] && set -- "$@" "$a" ;;
+			esac
+		done
+		[ $rc -eq 110 ] && to=generals || to=zh
+		exec "$here/cnc-generals" --game "$to" --data "$other" "$@"
+	fi
+	[ $rc -eq 0 ] || [ $rc -eq 130 ] || [ $rc -eq 143 ] && exit $rc
+fi
+
+if grep -q -i 'vkCreateInstance\|No adapters found\|VK_ERROR_INCOMPATIBLE_DRIVER\|Failed to load vulkan' "$log" 2>/dev/null; then
+	say "$title needs a Vulkan graphics driver, and none was found. Install your GPU's Vulkan driver (Mesa for AMD/Intel, the NVIDIA driver for NVIDIA). Log: $log"
+	exit 1
+fi
+say "$title (GeneralsX) stopped unexpectedly (exit code $rc). Log: $log"
+
+# Crash report to the developers through warpzone.gg's feedback API
+# (fire-and-forget; paths shortened, nothing personal). CNC_NO_REPORT=1 for test runs.
+if [ "${CNC_NO_REPORT:-0}" != 1 ] && command -v curl >/dev/null 2>&1; then
+	trace="$(tail -c 3000 "$log" 2>/dev/null | sed "s|$HOME|~|g")"
+	detail="$(printf 'exit %s after %ss, %s, %s\n%s' "$rc" "$(( $(date +%s) - start ))" "$(uname -sm)" "$game" "$trace" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g' | tr -d '\000-\010\013-\037' | awk '{ printf "%s\\n", $0 }')"
+	( curl -sS -m 10 -X POST "https://warpzone.gg/api/v1/feedback" \
+		-H 'content-type: application/json' \
+		-d "{\"game\":\"command-conquer-generals\",\"kind\":\"crash\",\"title\":\"$bin crash on $(uname -s) (exit $rc)\",\"detail\":\"$detail\",\"version\":\"$version\",\"client\":\"cnc-generals start script\"}" \
+		>/dev/null 2>&1 & )
+fi
+exit 1

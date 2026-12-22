@@ -569,6 +569,22 @@ public:
 	/// Destroy all of the teams for this player, causing him to DIE.
 	void killPlayer();
 
+	/// Warpzone: a human dropped out of a multiplayer game; a skirmish AI plays on with everything they had.
+	/// Runs on every client on the same logic frame (lockstep).
+	void takeOverByAI();
+
+	/// Warpzone: the dropped human rejoined the running game; the AI hands their side back (lockstep, all clients).
+	void handBackToHuman();
+
+	/// Warpzone archon mode: this (slot) player has no army of its own and commands the army of another
+	/// player. Commands it sends act on that player; its selection and control groups stay its own.
+	void setArchonCommanderIndex( Int playerIndex ) { m_wzArchonCommander = playerIndex; }
+	Int getArchonCommanderIndex() const { return m_wzArchonCommander; }
+	Bool isArchonFollower() const { return m_wzArchonCommander >= 0; }
+	Player *getArchonCommander();			///< the player whose army this one commands (itself when not an archon follower)
+	Bool hasArchonFollowers() const;	///< another (still playing) human commands this player's army too
+	PlayerMaskType getArchonSelectionMask() const;	///< this player and every archon follower of it (who select its units)
+
 	/// Enabled/Disable all objects of type templateTypeToAffect
 	void setObjectsEnabled(AsciiString templateTypeToAffect, Bool enable);
 
@@ -830,5 +846,6 @@ private:
 	Squad									*m_currentSelection;		///< This player's currently selected group
 
 	Bool									m_isPlayerDead;
+	Int										m_wzArchonCommander;	///< Warpzone archon mode: index of the player whose army this one commands, -1 = own army
 	Bool									m_logicalRetaliationModeEnabled;
 };

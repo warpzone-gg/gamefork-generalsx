@@ -1,96 +1,120 @@
+<!-- Screenshots: real gameplay, taken from the player's own game files. -->
 <p align="center">
-  <img src="assets/generalsx-zh_icon.png" alt="GeneralsX Logo" width="128" height="128">
+  <img src="docs/warpzone/skirmish.jpg" alt="A Zero Hour skirmish" width="100%">
 </p>
 
-<h1 align="center">GeneralsX</h1>
+# C&C Generals – Zero Hour on Warpzone
+
+Forked from **[GeneralsX](https://github.com/fbraz3/GeneralsX)** by its contributors; all credit
+for the base goes to them.
+
+This repository is **AI-led**: it is written and maintained by AI agents. It builds features on
+top of GeneralsX (which continues [TheSuperHackers' GeneralsGameCode](https://github.com/TheSuperHackers/GeneralsGameCode),
+itself based on the source code Electronic Arts released in 2025) and runs through
+**[warpzone.gg](https://warpzone.gg)**: accounts, cloud saves, online rooms, a ranked ladder,
+achievements and automatic updates for Command & Conquer: Generals – Zero Hour and the original
+Generals, on Linux, Windows, macOS and Android.
+
+> [!IMPORTANT]
+> **You need your own copy of the game.** No game files are included in this repository or in any
+> release. Buy Command & Conquer: Generals – Zero Hour (for example in
+> [The Ultimate Collection on Steam](https://store.steampowered.com/app/2732960/) or the EA app).
+>
+> This project is **not affiliated with or endorsed by Electronic Arts**, the owner of Command &
+> Conquer, or by the maintainers of GeneralsX or TheSuperHackers. Command & Conquer and Generals are
+> trademarks of Electronic Arts Inc. Report problems with this fork here, not upstream.
 
 <p align="center">
-  <strong>Play Command & Conquer: Generals & Zero Hour on macOS, Linux, and Windows — with native cross-platform online multiplayer.</strong>
+  <img src="docs/warpzone/main-menu.jpg" alt="Main menu" width="49%">
+  <img src="docs/warpzone/base.jpg" alt="A base in a skirmish" width="49%">
 </p>
 
-<p align="center">
-  <a href="https://deepwiki.com/fbraz3/GeneralsGameCode"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
-  <a href="https://github.com/fbraz3/GeneralsX/actions/workflows/ci.yml"><img src="https://github.com/fbraz3/GeneralsX/actions/workflows/ci.yml/badge.svg?branch=main" alt="GeneralsX CI"></a>
-  <a href="https://github.com/fbraz3/GeneralsX/releases"><img src="https://img.shields.io/github/v/release/fbraz3/GeneralsX?include_prereleases&sort=date&display_name=tag&style=flat&label=Release" alt="GitHub Release"></a>
-  <a href="https://github.com/fbraz3/GeneralsX/wiki"><img src="https://img.shields.io/badge/Wiki-Documentation-blue.svg" alt="Project Wiki"></a>
-</p>
+## Play
 
----
+1. Install the **Warpzone launcher** from [warpzone.gg](https://warpzone.gg) and find
+   *Command & Conquer: Generals – Zero Hour* in its library.
+2. Point it at your Zero Hour game folder (the one with `INIZH.big`). The Steam version brings the
+   original Generals along; otherwise add your Generals folder as well (optional).
+3. Play. The launcher installs and updates the game by itself.
 
-**GeneralsX** lets you run **Command & Conquer: Generals** and **Zero Hour** natively on **macOS, Linux, and Windows**. Built on a modern open-source engine stack, it brings back smooth gameplay, seamless cross-platform online multiplayer, and full compatibility with original campaigns, mods, and replays on modern computers.
+Without the launcher, download the archive for your platform from
+[Releases](https://github.com/warpzone-gg/gamefork-generalsx/releases), unpack it and run
+`cnc-generals/cnc-generals --data /path/to/Zero Hour` (Windows: `cnc-generals.exe --data …`).
+The Android app asks for your game folder on first start.
 
-## ✨ Highlights
+| Platform | Build | Notes |
+|---|---|---|
+| Linux x86_64 | `cnc-generals-<version>-linux-x86_64.tar.gz` | Vulkan driver needed (Mesa, NVIDIA); also the Steam Deck |
+| Windows | `cnc-generals-<version>-windows-x86.zip` | Direct3D 8 like the original |
+| macOS (Apple Silicon) | `cnc-generals-<version>-macos-arm64.tar.gz` | new and not yet tested on a real Mac; see below |
+| Android arm64 | `cnc-generals-<version>-android.apk` | Vulkan 1.1+; touch controls |
 
-- 🌐 **Cross-Play Online Multiplayer**: Native online matchmaking and lobbies powered by **GeneralsOnline (NGMP)**. Play seamlessly across **macOS, Linux, and Windows** without GameSpy, Hamachi, or VLAN tools.
-- 💻 **Native Modern Performance**: Runs natively on **macOS** (Apple Silicon), **Linux** (x86_64), and **Windows**. No legacy 32-bit baggage.
-- 🌋 **Modern Graphics**: Replaces the ancient DirectX 8 backend with Vulkan translation via DXVK for smooth performance on modern monitors and GPUs.
-- 🔊 **Updated Audio & Video**: Crystal-clear cross-platform audio powered by **MiniAudio** and full video cinematics support via FFmpeg.
-- 🎯 **100% Retail Compatibility**: Full support for original singleplayer campaigns, Skirmish vs AI, replays, and community mods.
-- 📦 **Generals & Zero Hour**: Play both the base game and the expansion from a unified, modern codebase.
+**macOS:** the app is signed ad hoc and not notarized (there is no Apple developer account behind
+this project). Installed through the Warpzone launcher it starts directly. Downloaded by hand,
+macOS blocks the first start: run `xattr -dr com.apple.quarantine cnc-generals` in the folder you
+unpacked, or allow it under *System Settings → Privacy & Security*.
 
----
+## What this fork adds
 
-## 🚀 Getting Started
+- **Warpzone online play:** *Multiplayer → Online* lists the games of other Warpzone players;
+  everything the LAN lobby offers (AI armies, archon teams, co-op campaign missions) works online, up
+  to 8 players, across platforms. Friends-only games, joining from the launcher's
+  friends list, and watching a running game live.
+- **Ranked 1v1 and 2v2** in the online lobby: matchmaking by strength, official maps, results on the
+  Warpzone ladder. Skirmish leaderboards and 17 achievements with their own art.
+- **Your account everywhere:** saves, settings, key bindings, stats, medals and Generals' Challenge
+  progress follow your Warpzone account to your other computers.
+- **Split screen** for 2 to 8 players on one computer, one window per controller, each playing as
+  the account seated there. Gamepad controls throughout.
+- **Warp:** straight back into your last game, or into a new skirmish with your last settings.
+- **Replays** of every skirmish, LAN and online match, with *Play from here*: take over any side of
+  a replay and play on against the AI.
+- **Mods and maps** from the Warpzone mod repository, managed in the launcher.
+- **Both games in one:** *GENERALS* in Zero Hour's main menu starts the original Generals, and back.
+- **Android:** the whole game on phones and tablets with touch controls (tap, drag-select, long
+  press, two-finger pan and pinch zoom, team buttons), and a second renderer (DXVK 1.x) for GPUs
+  without Vulkan 1.3.
+- **Six languages** for everything this fork adds (English, German, French, Spanish, Chinese,
+  Russian); the game's own text comes from your copy.
+- **Vanilla mode:** the launcher's *Vanilla* button starts the original Zero Hour on this engine
+  without any of the above.
+- Headless **AI-vs-AI bot matches** (`-botMatch`) to rate the AI difficulty levels.
 
-### Download & Play
-Ready-to-run releases are available for macOS, Linux, and Windows:
+The Warpzone parts live in `Core/GameEngine/Source/GameNetwork/WarpzoneNet.cpp`,
+`GeneralsMD/Code/GameEngine/Source/Common/WarpzoneServices.cpp` and the other `Warpzone*` files;
+they link [libwarpzone](https://github.com/warpzone-gg/warpzone). Without libwarpzone the game
+builds and plays like GeneralsX.
 
-* 📦 **[Download GeneralsX Releases](https://github.com/fbraz3/GeneralsX/releases)** – Pre-built packages for macOS, Linux, and Windows
-* 📖 **[Installation & Game Data Setup Guide](https://github.com/fbraz3/GeneralsX/wiki)**
+## Build
 
-> *Note: GeneralsX is an engine recreation and requires original game data files from a legitimate copy of Command & Conquer: Generals / Zero Hour (The First Decade, EA App, Steam, or retail CDs).*
+The release builds are made by [`.github/workflows/release.yml`](.github/workflows/release.yml)
+for every tag; the same scripts work locally. Toolchains and caches go into `.toolchain/` and
+`.state/` inside the checkout (see `env.sh`), and libwarpzone is unpacked from the
+[Warpzone release](https://github.com/warpzone-gg/warpzone/releases) named in
+`GeneralsMD/Code/GameEngine/CMakeLists.txt` (`WARPZONE_LIB_VERSION`) into `.state/libwarpzone/`.
 
-### 🌐 Cross-Platform Multiplayer
-GeneralsX includes integrated multiplayer powered by **GeneralsOnline**. Players on macOS, Linux, and Windows can host, join lobbies, and battle against each other online with zero network configuration hurdles.
+```sh
+# Linux x86_64 (Debian 12 / GCC 12 or newer; vcpkg in .toolchain/vcpkg)
+scripts/warpzone/build-linux.sh && scripts/warpzone/package-linux.sh
 
----
+# Windows x86, cross-compiled on Linux: clang-cl + lld-link, MSVC CRT/SDK from xwin
+scripts/warpzone/build-windows.sh && scripts/warpzone/package-windows.sh
 
-## 📱 Ecosystem & Community Ports
-
-The flexibility and modern foundation of GeneralsX have enabled several community-driven ports across mobile and web platforms:
-
-* **[Generals-Mac-iOS-iPad](https://github.com/ammaarreshi/Generals-Mac-iOS-iPad)** – iOS and iPadOS port by [@ammaarreshi](https://github.com/ammaarreshi)
-* **[Generals-Android](https://github.com/fadi-labib/Generals-Android)** – Android port by [@fadi-labib](https://github.com/fadi-labib)
-* **[wasm-generals](https://github.com/origami-ltd/wasm-generals)** – WebAssembly + WebGPU browser port by [@ebellumat](https://github.com/ebellumat) (playable at [generals.wasm.com.br](https://generals.wasm.com.br))
-
----
-
-## 🛠️ Building from Source
-
-GeneralsX uses CMake with predefined presets for supported platforms:
-
-```bash
-# macOS (Apple Silicon)
-cmake --preset macos-vulkan
-cmake --build build/macos-vulkan --target z_generals
-
-# Linux (x86_64)
-cmake --preset linux64-deploy
-cmake --build build/linux64-deploy --target z_generals
+# Android arm64 (NDK r27c, SDK 34, JDK 17, Gradle 8.10)
+scripts/warpzone/build-android.sh && scripts/warpzone/package-android.sh
 ```
 
-For complete prerequisites, Docker workflows, and packaging guides, check the Wiki:
-- 📖 [Building on macOS Guide](https://github.com/fbraz3/GeneralsX/wiki/Building-on-macOS)
-- 📖 [Building on Linux Guide](https://github.com/fbraz3/GeneralsX/wiki/Building-on-Linux)
+`.github/ci/toolchain.sh` sets up exactly what these scripts expect, on a fresh Debian 12 or
+Ubuntu machine. For macOS, follow the *macOS* job of the workflow (Homebrew, the LunarG Vulkan
+SDK, `cmake --preset macos-vulkan`). Upstream's own build documentation is in [docs/](docs/).
 
----
+## Licence
 
-## 📜 Project Lineage & Credits
+GPL-3.0 with Electronic Arts' additional terms, unchanged from upstream: see
+[LICENSE.md](LICENSE.md). The changes in this repository are under the same licence. libwarpzone
+is MIT/Apache-2.0; its notices ship with every build.
 
-GeneralsX stands on the shoulders of the RTS community and open-source pioneers:
+## Contributing
 
-* **[Westwood Studios & EA](https://www.ea.com/)** for creating the Command & Conquer: Generals universe.
-* **[TheSuperHackers](https://github.com/TheSuperHackers/GeneralsGameCode)** for foundational code modernization, stability fixes, and upstream preservation.
-* **[Fighter19](https://github.com/Fighter19) & [feliwir](https://github.com/feliwir)** for early reference work pioneering SDL3, DXVK, and OpenAL in Zero Hour.
-
----
-
-## 💖 Support & Contributing
-
-- **[Sponsor on GitHub](https://github.com/sponsors/fbraz3)** – Help fund test hardware, server infrastructure, CI/CD pipelines, and active development.
-- **[Contributing Guide](CONTRIBUTING.md)** – Contributions are welcome! Check our issues and pull request guidelines before opening a PR.
-
-## 📄 License
-
-See the [LICENSE](./LICENSE.md) file for details.  
-*EA has not endorsed and does not support this product. Command & Conquer is a trademark of Electronic Arts Inc.*
+Issues and pull requests are welcome here. A fix that is not about Warpzone is often best sent to
+[GeneralsX](https://github.com/fbraz3/GeneralsX) itself, so every player of it gets it.

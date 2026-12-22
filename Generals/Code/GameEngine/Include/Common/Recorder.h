@@ -109,6 +109,13 @@ public:
 #endif
 	Bool isPlaybackInProgress() const;
 
+	// Warpzone: a separate RecorderClass reads another client's recording of the running game as a
+	// command feed, so a rejoining player can simulate up to the live frame (see Network catch-up).
+	Bool openCatchUpFeed(const AsciiString& path, AsciiString& gameOptions);
+	void appendCatchUpFrame(UnsignedInt frame);	///< append the recorded commands of this frame to TheCommandList
+	void closeCatchUpFeed();
+	AsciiString getRecordingPath() const;				///< the file written in record mode (empty if none)
+
 public:
 	void handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool fromPlayback);
 protected:
@@ -199,6 +206,7 @@ protected:
 	Bool m_wasDesync;
 
 	Bool m_doingAnalysis;
+	Bool m_isCatchUpFeed;
 	Bool m_archiveReplays;														///< if true, each replay is archived to the replay archive folder after recording
 
 	GameMode m_originalGameMode; // valid in replays

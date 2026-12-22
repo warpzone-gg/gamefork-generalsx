@@ -30,6 +30,7 @@
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 #include "GameClient/GameClient.h"
+#include "GameClient/Gamepad.h"
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Common/ActionManager.h"
@@ -729,15 +730,28 @@ Bool GameClient::isMovieAbortRequested()
 	}
 
 	// TheSuperHackers @feature User can skip video by pressing ESC
+	// Warpzone: any released key, mouse button, touch tap or gamepad button skips it
 	if (TheKeyboard)
 	{
 		TheKeyboard->UPDATE();
-		KeyboardIO *io = TheKeyboard->findKey(KEY_ESC, KeyboardIO::STATUS_UNUSED);
-		if (io && BitIsSet(io->state, KEY_STATE_UP))
+		for (KeyboardIO *io = TheKeyboard->getFirstKey(); io->key != KEY_NONE; ++io)
 		{
-			io->setUsed();
-			return TRUE;
+			if (io->status == KeyboardIO::STATUS_UNUSED && BitIsSet(io->state, KEY_STATE_UP))
+			{
+				io->setUsed();
+				return TRUE;
+			}
 		}
+	}
+
+	if (TheMouse && TheMouse->pollButtonReleased())
+	{
+		return TRUE;
+	}
+
+	if (Gamepad::instance().pollButtonReleased())
+	{
+		return TRUE;
 	}
 
 	if (TheGameEngine && TheGameEngine->getQuitting())

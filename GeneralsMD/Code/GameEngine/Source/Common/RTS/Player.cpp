@@ -44,6 +44,8 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/WarpzoneText.h"
+
 #define DEFINE_SCIENCE_AVAILABILITY_NAMES
 
 #include "Common/ActionManager.h"
@@ -299,6 +301,7 @@ Player::Player( Int playerIndex )
 {
 	m_isPreorder = FALSE;
 	m_isPlayerDead = FALSE;
+	m_wzArchonCommander = -1;
 
 	m_playerIndex = playerIndex;
 
@@ -358,6 +361,7 @@ void Player::init(const PlayerTemplate* pt)
 
 	m_isPreorder = FALSE;
 	m_isPlayerDead = FALSE;
+	m_wzArchonCommander = -1;
 
 	m_radarCount = 0;
 	m_disableProofRadarCount = 0;
@@ -433,7 +437,8 @@ void Player::init(const PlayerTemplate* pt)
 		{
 			// TheSuperHackers @bugfix Now correctly deposits the money and fixes its audio and academy issues.
 			// Note that copying the entire Money class instead would also copy the player index inside of it.
-			if ( TheGameInfo )
+			// Warpzone co-op campaign: the mission's players start with the money they have in the campaign.
+			if ( TheGameInfo && !TheGameLogic->isCoopCampaign() )
 			{
 				m_money.deposit( TheGameInfo->getStartingCash().countMoney(), FALSE, FALSE );
 			}
@@ -4592,3 +4597,166 @@ void Player::loadPostProcess()
 
 }
 
+
+//=============================================================================
+// Warpzone: AI takeover of a dropped human player. Does at runtime what initFromDict() does for a
+// skirmish AI at map start: AISkirmishPlayer, the side's skirmish scripts and teams qualified for this
+// player, and the skirmish build list bound to the base the human built.
+void Player::takeOverByAI()
+{
+	if (m_playerType != PLAYER_HUMAN || isPlayerObserver() || TheVictoryConditions->hasSinglePlayerBeenDefeated(this))
+		return;
+
+	Int skirmishNdx = -1;
+	for (Int i = 0; i < TheSidesList->getNumSkirmishSides(); ++i)
+	{
+		AsciiString templateName = TheSidesList->getSkirmishSideInfo(i)->getDict()->getAsciiString(TheKey_playerFaction);
+		const PlayerTemplate *pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(templateName));
+		if (pt && pt->getSide() == getSide())
+		{
+			skirmishNdx = i;
+			break;
+		}
+	}
+	if (skirmishNdx < 0)
+	{
+		DEBUG_LOG(("Player::takeOverByAI - no skirmish side for %s, player stays idle", getSide().str()));
+		return;
+	}
+
+	setPlayerType(PLAYER_COMPUTER, TRUE);
+	if (m_ai == nullptr)
+		return;
+	m_ai->setAIDifficulty(DIFFICULTY_NORMAL);
+
+	const AsciiString pname = m_playerName;
+	AsciiString qualifier;
+	qualifier.format("%d", m_mpStartIndex);
+	SidesInfo *skirmishSide = TheSidesList->getSkirmishSideInfo(skirmishNdx);
+	AsciiString qualTemplatePlayerName;
+	qualTemplatePlayerName.format("%s%d", skirmishSide->getDict()->getAsciiString(TheKey_playerName).str(), m_mpStartIndex);
+
+	if (skirmishSide->getScriptList())
+	{
+		ScriptList *scripts = skirmishSide->getScriptList()->duplicateAndQualify(qualifier, qualTemplatePlayerName, pname);
+		deleteInstance(TheSidesList->getSideInfo(getPlayerIndex())->getScriptList());
+		TheSidesList->getSideInfo(getPlayerIndex())->setScriptList(scripts);
+		TheScriptEngine->addScriptListDuringGame(scripts);
+	}
+
+	const AsciiString originalPlayerName = skirmishSide->getDict()->getAsciiString(TheKey_playerName);
+	for (Int i = 0; i < TheSidesList->getNumSkirmishTeams(); i++)
+	{
+		if (TheSidesList->getSkirmishTeamInfo(i)->getDict()->getAsciiString(TheKey_teamOwner) != originalPlayerName)
+			continue;
+		Dict teamDict(*TheSidesList->getSkirmishTeamInfo(i)->getDict());
+		AsciiString newName;
+		newName.format("%s%d", teamDict.getAsciiString(TheKey_teamName).str(), m_mpStartIndex);
+		if (TheSidesList->findTeamInfo(newName) || TheTeamFactory->findTeamPrototype(newName))
+			continue;
+		teamDict.setAsciiString(TheKey_teamOwner, pname);
+		teamDict.setAsciiString(TheKey_teamName, newName);
+
+		const NameKeyType nameKeys[] =
+		{
+			TheKey_teamOnCreateScript,
+			TheKey_teamOnIdleScript,
+			TheKey_teamOnUnitDestroyedScript,
+			TheKey_teamOnDestroyedScript,
+			TheKey_teamEnemySightedScript,
+			TheKey_teamAllClearScript,
+			TheKey_teamProductionCondition
+		};
+		Bool exists;
+		AsciiString tmpStr;
+		for (Int j = 0; j < (Int)ARRAY_SIZE(nameKeys); ++j)
+		{
+			tmpStr = teamDict.getAsciiString(nameKeys[j], &exists);
+			if (exists && !tmpStr.isEmpty())
+			{
+				AsciiString qualified;
+				qualified.format("%s%d", tmpStr.str(), m_mpStartIndex);
+				teamDict.setAsciiString(nameKeys[j], qualified);
+			}
+		}
+		for (Int j = 0; j < MAX_GENERIC_SCRIPTS; ++j)
+		{
+			AsciiString keyName;
+			keyName.format("%s%d", TheNameKeyGenerator->keyToName(TheKey_teamGenericScriptHook).str(), j);
+			tmpStr = teamDict.getAsciiString(NAMEKEY(keyName), &exists);
+			if (exists && !tmpStr.isEmpty())
+			{
+				AsciiString qualified;
+				qualified.format("%s%d", tmpStr.str(), m_mpStartIndex);
+				teamDict.setAsciiString(NAMEKEY(keyName), qualified);
+			}
+		}
+
+		TheSidesList->addTeam(&teamDict);
+		TeamsInfo *added = TheSidesList->findTeamInfo(newName);
+		if (added)
+			TheTeamFactory->initTeam(newName, pname, teamDict.getBool(TheKey_teamIsSingleton), added->getDict());
+	}
+
+	static_cast<AISkirmishPlayer *>(m_ai)->takeOverRunningBase();
+	fprintf(stderr, "Player::takeOverByAI - %s is now played by the AI (frame %u)\n", pname.str(), TheGameLogic->getFrame());
+	if (TheInGameUI)
+	{
+		UnicodeString text = WarpzoneText::get("cnc-player-dropped", L"{ $player } dropped out - the AI plays on", WarpzoneText::Arg("player", m_playerDisplayName));
+		TheInGameUI->messageNoFormat(text);
+	}
+}
+
+//=============================================================================
+// Warpzone: the player rejoined; the skirmish AI and its scripts stop, the human plays on.
+void Player::handBackToHuman()
+{
+	if (m_playerType != PLAYER_COMPUTER)
+		return;
+	setPlayerType(PLAYER_HUMAN, FALSE);
+	SidesInfo *side = TheSidesList->getSideInfo(getPlayerIndex());
+	if (side && side->getScriptList())
+	{
+		deleteInstance(side->getScriptList());
+		side->setScriptList(nullptr);
+	}
+	fprintf(stderr, "Player::handBackToHuman - %s plays again (frame %u)\n", m_playerName.str(), TheGameLogic->getFrame());
+	if (TheInGameUI)
+	{
+		UnicodeString text = WarpzoneText::get("cnc-player-back", L"{ $player } is back in the game", WarpzoneText::Arg("player", m_playerDisplayName));
+		TheInGameUI->messageNoFormat(text);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Warpzone archon mode
+Player *Player::getArchonCommander()
+{
+	if (m_wzArchonCommander < 0 || m_wzArchonCommander == m_playerIndex)
+		return this;
+	Player *commander = ThePlayerList->getNthPlayer(m_wzArchonCommander);
+	return commander ? commander : this;
+}
+
+Bool Player::hasArchonFollowers() const
+{
+	for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		const Player *p = ThePlayerList->getNthPlayer(i);
+		if (p && p != this && p->m_wzArchonCommander == m_playerIndex)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+PlayerMaskType Player::getArchonSelectionMask() const
+{
+	PlayerMaskType mask = getPlayerMask();
+	for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		const Player *p = ThePlayerList->getNthPlayer(i);
+		if (p && p != this && p->m_wzArchonCommander == m_playerIndex)
+			mask |= p->getPlayerMask();
+	}
+	return mask;
+}

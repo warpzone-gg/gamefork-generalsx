@@ -104,8 +104,21 @@ if(UNIX)
     target_compile_definitions(core_config INTERFACE _UNIX)
     # Ubuntu 24.04+ and macOS have strlcpy/strlcat/wcslcpy/wcslcat in libc
     # GeneralsX @TheSuperHackers @build BenderAI 11/02/2026 Added guards for glibc 2.38+
-    target_compile_definitions(core_config INTERFACE 
-        HAVE_STRLCPY HAVE_STRLCAT HAVE_WCSLCPY HAVE_WCSLCAT)
+    # Warpzone: wcslcpy/wcslcat are checked instead of assumed, so glibc < 2.38
+    # (older distros, and the build container) uses the fallbacks in
+    # Utility/stringex.h. strlcpy/strlcat always come from libc or from the weak
+    # definitions in CompatLib/socket_compat.h; without libc's they only need a
+    # C-linkage declaration (GENERALSX_DECLARE_STRLCPY, see stringex.h).
+    include(CheckSymbolExists)
+    check_symbol_exists(strlcpy "string.h" _LIBC_HAS_STRLCPY)
+    check_symbol_exists(wcslcpy "wchar.h" _LIBC_HAS_WCSLCPY)
+    target_compile_definitions(core_config INTERFACE HAVE_STRLCPY HAVE_STRLCAT)
+    if(NOT _LIBC_HAS_STRLCPY)
+        target_compile_definitions(core_config INTERFACE GENERALSX_DECLARE_STRLCPY)
+    endif()
+    if(_LIBC_HAS_WCSLCPY)
+        target_compile_definitions(core_config INTERFACE HAVE_WCSLCPY HAVE_WCSLCAT)
+    endif()
 endif()
 if(RTS_BUILD_OPTION_DEBUG)
     target_compile_definitions(core_config INTERFACE RTS_DEBUG WWDEBUG DEBUG)
@@ -177,6 +190,18 @@ if(APPLE AND SAGE_USE_MOLTENVK)
     
     target_compile_definitions(core_config INTERFACE SAGE_USE_MOLTENVK)
     target_link_libraries(core_config INTERFACE Vulkan::Vulkan)
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # On iOS, MoltenVK links as a STATIC library, so its framework dependencies
+        # must be linked by the consumer (the macOS dylib resolved these itself).
+        target_link_libraries(core_config INTERFACE
+            "-framework Metal"
+            "-framework IOSurface"
+            "-framework CoreGraphics"
+            "-framework QuartzCore"
+            "-framework Foundation"
+            "-framework UIKit"
+        )
+    endif()
     message(STATUS "MoltenVK (Vulkan on macOS) detected and enabled")
     message(STATUS "  Vulkan SDK: ${Vulkan_INCLUDE_DIRS}")
     message(STATUS "  MoltenVK: Will translate Vulkan to Metal")

@@ -55,6 +55,7 @@ enum
 //         Includes
 //-----------------------------------------------------------------------------
 
+#include "Common/WarpzonePerf.h"
 #include "W3DDevice/GameClient/W3DTreeBuffer.h"
 
 #include <WW3D2/assetmgr.h>
@@ -1615,6 +1616,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 	// Draw tree shadows.
 	// GeneralsX @feature Olcay Seygan / Ilyas Akin 08/10/2026 Trees use decal shadows even when volumetric shadows are enabled
 	if (m_shadow && TheW3DProjectedShadowManager && (TheGlobalData->m_useShadowDecals || TheGlobalData->m_useShadowVolumes)) {
+		WZ_PERF("tr.decals");
 		for (curTree=0; curTree<m_numTrees; curTree++) {
 			Int type = m_trees[curTree].treeType;
 			// GeneralsX @bugfix fbraz3 01/10/2026 Issue #347: Bounds check type
@@ -1640,6 +1642,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 	}
 
 	// Update pushed aside and toppling trees.
+	{ WZ_PERF("tr.update");
 	for (curTree=0; curTree<m_numTrees; curTree++) {
 		Int type = m_trees[curTree].treeType;
 		// GeneralsX @bugfix fbraz3 01/10/2026 Issue #347: Bounds check type and null check moduleData
@@ -1676,7 +1679,9 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 		}
 	}
 
+	}
 	if (m_anythingChanged) {
+		WZ_PERF("tr.vb");
 		loadTreesInVertexAndIndexBuffers(pDynamicLightsIterator);
 		m_anythingChanged = false;
 	} else if (m_anyPushChanged) {
@@ -1825,6 +1830,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 
 
 	Int bNdx;
+	{ WZ_PERF("tr.draw");
 	for (bNdx=0;bNdx<MAX_BUFFERS; bNdx++) {
 		if (m_curNumTreeIndices[bNdx]==0) {
 			break;
@@ -1841,6 +1847,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 		}
 		DX8Wrapper::Draw_Triangles(	0, m_curNumTreeIndices[bNdx]/3, 0,	m_curNumTreeVertices[bNdx]);
 	}
+	}
 
 	DX8Wrapper::Set_Vertex_Shader(DX8_FVF_XYZNDUV1);
 	DX8Wrapper::Set_Pixel_Shader(0);
@@ -1848,6 +1855,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 
 	// GeneralsX @feature Olcay Seygan / Ilyas Akin 08/10/2026 Draw object-tree model shadows
 	if (TheW3DProjectedShadowManager && (TheGlobalData->m_useShadowDecals || TheGlobalData->m_useShadowVolumes)) {
+		WZ_PERF("tr.modelShadows");
 		Real stretchX, stretchY;
 		if (treeShadowStretch(stretchX, stretchY)) {
 			drawModelShadows(camera, stretchX, stretchY);

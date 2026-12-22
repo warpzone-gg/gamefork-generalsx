@@ -62,5 +62,8 @@ protected:
 	virtual void xferImplementation( void *data, Int dataSize ) override;		///< the xfer implementation
 
 	FILE * m_fileFP;																					///< pointer to file
+	// Warpzone: bytes per character of this file's unicode strings. Saves hold UTF-16
+	// (2, as on Windows); Linux builds before 0.3.0 wrote their 4-byte wchar_t. 0: not known yet.
+	Int m_wideUnit;
 
 };

@@ -28,6 +28,9 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/WarpzonePerf.h"
+#include "Common/WarpzoneServices.h"
+#include "GameNetwork/WarpzoneRejoin.h"
 
 #ifndef _WIN32
 #include <fenv.h>
@@ -293,6 +296,7 @@ GameLogic::GameLogic()
 #endif
 
 	m_startNewGame = FALSE;
+	m_wzCoopCampaign = FALSE;
 
 	m_frame = 0;
 	m_hasUpdated = FALSE;
@@ -1214,6 +1218,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	// reset the frame counter
 	m_frame = 0;
 	m_hasUpdated = FALSE;
+	Warpzone::setResumedFromReplay(FALSE);	// a new game is not one played on from a replay
 
 #ifdef DEBUG_CRC
 	// TheSuperHackers @info helmutbuhler 04/09/2025
@@ -1376,8 +1381,50 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 		}
 	}
 
+	// Warpzone archon mode: followers (humans sharing the army of the first human on their archon team)
+	// take no start spot of their own and play the commander's faction, color and start position.
+	Int archonCommanderSlot[MAX_SLOTS];
+	for (Int i=0; i<MAX_SLOTS; ++i)
+		archonCommanderSlot[i] = TheGameInfo ? TheGameInfo->getArchonCommanderSlot(i) : -1;
+
+	// Warpzone co-op campaign: a LAN game (or its replay) on a campaign mission map. The map keeps its own
+	// sides and scripts; every human slot gets a player without an army that commands the mission's human player.
+	m_wzCoopCampaign = TheGameInfo && !isSkirmishOrSkirmishReplay && isCoopCampaignMap(TheGameInfo->getMap());
+	AsciiString coopPlayerName, coopPlayerFaction;
+	if (m_wzCoopCampaign)
+	{
+		for (Int i=0; i<MAX_SLOTS; ++i)
+			archonCommanderSlot[i] = -1;
+	}
+	if (TheGameInfo)
+	{
+		for (Int i=0; i<MAX_SLOTS; ++i)
+		{
+			if (archonCommanderSlot[i] < 0)
+				continue;
+			GameSlot *slot = TheGameInfo->getSlot(i);
+			slot->setPlayerTemplate(PLAYERTEMPLATE_OBSERVER); // keeps it out of the side/start spot pick
+		}
+	}
+
 	populateRandomSideAndColor( TheGameInfo );
-	populateRandomStartPosition( TheGameInfo );
+	if (!m_wzCoopCampaign) // campaign maps have no multiplayer start spots
+		populateRandomStartPosition( TheGameInfo );
+
+	if (TheGameInfo)
+	{
+		for (Int i=0; i<MAX_SLOTS; ++i)
+		{
+			if (archonCommanderSlot[i] < 0)
+				continue;
+			GameSlot *slot = TheGameInfo->getSlot(i);
+			const GameSlot *commander = TheGameInfo->getConstSlot(archonCommanderSlot[i]);
+			slot->setPlayerTemplate(commander->getPlayerTemplate());
+			slot->setColor(commander->getColor());
+			slot->setStartPos(commander->getStartPos());
+			fprintf(stderr, "Archon: slot %d shares the army of slot %d\n", i, archonCommanderSlot[i]);
+		}
+	}
 
 	//****************************//
 	// Start the LoadScreen Now!	//
@@ -1445,7 +1492,24 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	if (TheGameInfo)
 	{
 
-		if (TheGameEngine->isMultiplayerSession() || isSkirmishOrSkirmishReplay)
+		if (m_wzCoopCampaign)
+		{
+			// the map is loaded now: find the mission's human player
+			for (Int s=0; s<TheSidesList->getNumSides(); ++s)
+			{
+				Dict *sd = TheSidesList->getSideInfo(s)->getDict();
+				if (sd->getBool(TheKey_playerIsHuman))
+				{
+					coopPlayerName = sd->getAsciiString(TheKey_playerName);
+					coopPlayerFaction = sd->getAsciiString(TheKey_playerFaction);
+					sd->setBool(TheKey_multiplayerIsLocal, TRUE); // every client plays the mission's player
+					break;
+				}
+			}
+			fprintf(stderr, "Co-op campaign: %s, the humans command %s (%s)\n", TheGameInfo->getMap().str(), coopPlayerName.str(), coopPlayerFaction.str());
+			DEBUG_ASSERTCRASH(coopPlayerName.isNotEmpty(), ("co-op campaign map without a human side"));
+		}
+		if ((TheGameEngine->isMultiplayerSession() || isSkirmishOrSkirmishReplay) && !m_wzCoopCampaign)
 		{
 			// Saves off any player, and resets the sides to 0 players so we can add the skirmish players.
 			TheSidesList->prepareForMP_or_Skirmish();
@@ -1548,7 +1612,10 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 //			d.setBool(TheKey_multiplayerIsLocal, slot->isLocalPlayer());
 //			d.setBool(TheKey_multiplayerIsLocal, slot->getIP() == game->getLocalIP());
 			const Bool isLocalPlayer = slot->isHuman() && i == TheGameInfo->getLocalSlotNum();
-			d.setBool(TheKey_multiplayerIsLocal, isLocalPlayer);
+			// Warpzone archon mode: a follower's client plays (sees, builds with) the commander's player.
+			const Int localSlotNum = TheGameInfo->getLocalSlotNum();
+			const Int localArmySlot = (localSlotNum >= 0 && archonCommanderSlot[localSlotNum] >= 0) ? archonCommanderSlot[localSlotNum] : localSlotNum;
+			d.setBool(TheKey_multiplayerIsLocal, slot->isHuman() && i == localArmySlot);
 
 /*
 			if (slot->getIP() == game->getLocalIP())
@@ -1573,6 +1640,10 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			{
 				localSlot = i;
 			}
+			// Warpzone co-op campaign: no players of their own (the mission's sides fill the 16 players);
+			// every human slot is mapped to the mission's player after the player list is built.
+			if (m_wzCoopCampaign)
+				continue;
 			TheSidesList->addSide(&d);
 
 			AsciiString playerTeamName;
@@ -1625,6 +1696,28 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	// update the player list to match the new map.
 	TheTeamFactory->reset();
 	ThePlayerList->newGame();
+
+	// Warpzone archon mode: link each follower to its commander (all clients, before victory conditions).
+	if (m_wzCoopCampaign)
+	{
+		Player *commander = ThePlayerList->findPlayerWithNameKey(TheNameKeyGenerator->nameToKey(coopPlayerName));
+		ThePlayerList->mapCoopSlots(*TheGameInfo, commander);
+		fprintf(stderr, "Co-op campaign: %d players, commander %s, local %s\n", ThePlayerList->getPlayerCount(),
+			commander ? "found" : "MISSING",
+			ThePlayerList->getLocalPlayer() ? ThePlayerList->getLocalPlayer()->getPlayerName().str() : "none");
+	}
+	else if (TheGameInfo)
+	{
+		for (Int i=0; i<MAX_SLOTS; ++i)
+		{
+			if (archonCommanderSlot[i] < 0)
+				continue;
+			Player *follower = ThePlayerList->getPlayerFromSlotIndex(i);
+			Player *commander = ThePlayerList->getPlayerFromSlotIndex(archonCommanderSlot[i]);
+			if (follower && commander)
+				follower->setArchonCommanderIndex(commander->getPlayerIndex());
+		}
+	}
 
 	// update the loadscreen
 	updateLoadProgress(LOAD_PROGRESS_POST_PLAYER_LIST_RESET);
@@ -1892,8 +1985,11 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 
 	// reveal the map for the permanent observer
 	Player *observerPlayer = ThePlayerList->findPlayerWithNameKey(TheNameKeyGenerator->nameToKey("ReplayObserver"));
-	ThePartitionManager->revealMapForPlayerPermanently( observerPlayer->getPlayerIndex() );
-	DEBUG_LOG(("Reveal shroud for %ls whose index is %d", observerPlayer->getPlayerDisplayName().str(), observerPlayer->getPlayerIndex()));
+	if (observerPlayer) // Warpzone: missing when a co-op campaign map fills all 16 players
+	{
+		ThePartitionManager->revealMapForPlayerPermanently( observerPlayer->getPlayerIndex() );
+		DEBUG_LOG(("Reveal shroud for %ls whose index is %d", observerPlayer->getPlayerDisplayName().str(), observerPlayer->getPlayerIndex()));
+	}
 
 	if (TheGameInfo)
 	{
@@ -2078,8 +2174,8 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	DEBUG_LOG(("After loading objects=%f", ((double)(endTime64-startTime64)/(double)(freq64)*1000.0)));
 	#endif
 
-	// place initial network buildings/units
-	if (TheGameInfo && !loadingSaveGame)
+	// place initial network buildings/units (Warpzone co-op campaign: the mission places its own)
+	if (TheGameInfo && !loadingSaveGame && !m_wzCoopCampaign)
 	{
 		Int progressCount = LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS;
 		for (int i=0; i<MAX_SLOTS; ++i)
@@ -2143,6 +2239,8 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 
 
 
+				if (player && player->isArchonFollower())
+					continue; // Warpzone archon mode: commands the commander's army, has none of its own
 				placeNetworkBuildingsForPlayer(i, slot, player, pt);
 			}
 
@@ -2196,7 +2294,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 		GameSlot *slot = TheGameInfo->getSlot(localSlot);
 		DEBUG_ASSERTCRASH(slot, ("Starting a LAN game without ourselves!"));
 
-		if (slot->isHuman())
+		if (slot->isHuman() && !m_wzCoopCampaign) // co-op campaign: the mission's own initial camera
 		{
 			Int startPos = slot->getStartPos();
 			startingCamName.format("Player_%d_Start", startPos+1); // start pos waypoints are 1-based
@@ -2566,7 +2664,7 @@ static void findAndSelectCommandCenter(Object *obj, void* alreadyFound)
 	if (!((*(Bool*)alreadyFound)) && obj->isKindOf(KINDOF_COMMANDCENTER) )
 	{
 		((*(Bool*)alreadyFound)) = TRUE;
-		TheGameLogic->selectObject(obj, TRUE, obj->getControllingPlayer()->getPlayerMask(), obj->isLocallyControlled());
+		TheGameLogic->selectObject(obj, TRUE, obj->getControllingPlayer()->getArchonSelectionMask(), obj->isLocallyControlled()); // Warpzone: archon followers too
 
 	}
 }
@@ -2787,7 +2885,8 @@ void GameLogic::processCommandList( CommandList *list )
 					// TheSuperHackers @bugfix Caball009 14/06/2026 Check if player is still connected,
 					// to avoid spurious mismatches at low CRC intervals, e.g. every frame.
 					// GeneralsX @bugfix felipebraz 05/07/2026 Use pre-computed slot index.
-					const Int slotIndex = ThePlayerList->getSlotIndex(it->first);
+					// Warpzone co-op campaign: keys from MAX_PLAYER_COUNT on are network slots
+					const Int slotIndex = it->first >= MAX_PLAYER_COUNT ? it->first - MAX_PLAYER_COUNT : ThePlayerList->getSlotIndex(it->first);
 					if (slotIndex >= 0 && !TheNetwork->isPlayerConnected(slotIndex))
 						continue;
 					const UnsignedInt crc = it->second;
@@ -2813,6 +2912,9 @@ void GameLogic::processCommandList( CommandList *list )
 
 		if (sawCRCMismatch)
 		{
+			// Warpzone: one line in the log, so LAN tests (also Linux against Windows) can check for desyncs
+			fprintf(stderr, "Warpzone: CRC mismatch at logic frame %u\n", m_frame);
+			fflush(stderr);
 			// GeneralsX @build GitHubCopilot 12/04/2026 Dump frame CRC set to stderr so Linux/macOS logs can be compared directly.
 			/* 			fprintf(stderr, "[LAN86] CRC mismatch summary frame=%u cached=%zu players=%d\n",
 				m_frame, m_cachedCRCs.size(), numPlayers); */
@@ -3955,6 +4057,7 @@ void GameLogic::update()
 
 	// update (execute) scripts
 	{
+		WZ_PERF("l.scripts");
 		TheScriptEngine->UPDATE();
 	}
 
@@ -3967,6 +4070,7 @@ void GameLogic::update()
 	// Note - TerrainLogic update needs to happen after ScriptEngine update, but before object updates.  jba.
 	// This way changes in bridges are noted in the script engine before being cleared in TerrainLogic->update
 	{
+		WZ_PERF("l.terrain");
 		TheTerrainLogic->UPDATE();
 	}
 
@@ -4055,6 +4159,7 @@ void GameLogic::update()
 #endif
 
 	{
+		WZ_PERF("l.modules");
 		while (!m_sleepyUpdates.empty())
 		{
 			UpdateModulePtr u = peekSleepyUpdate();
@@ -4109,16 +4214,19 @@ void GameLogic::update()
 
 	// update the Artificial Intelligence system
 	{
+		WZ_PERF("l.ai");
 		TheAI->UPDATE();
 	}
 
 	// production updates
 	{
+		WZ_PERF("l.build");
 		TheBuildAssistant->UPDATE();
 	}
 
 	// update partition info
 	{
+		WZ_PERF("l.partition");
 		ThePartitionManager->UPDATE();
 	}
 
@@ -4127,7 +4235,10 @@ void GameLogic::update()
 	//
 
 	// destroy all pending objects
-	processDestroyList();
+	{
+		WZ_PERF("l.destroy");
+		processDestroyList();
+	}
 
 	// reset the command list, destroying all messages
 	TheCommandList->reset();
@@ -4556,6 +4667,7 @@ void GameLogic::quit(Bool toDesktop)
 			{
 				GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_SELF_DESTRUCT);
 				msg->appendBooleanArgument(TRUE);
+				WarpzoneRejoin::deleteTicket(); // Warpzone: left on purpose, nothing to rejoin
 			}
 		}
 
@@ -4854,6 +4966,10 @@ Bool GameLogic::isProgressComplete()
 {
 	//If we're not in a network game, always return true
 	if(!isInMultiplayerGame() || !TheNetwork || m_forceGameStartByTimeOut)
+		return TRUE;
+
+	// Warpzone: a rejoiner loads alone; the others are already playing.
+	if (TheNetwork->isCatchingUp())
 		return TRUE;
 
 	// Only loop on the Number of players we got in here

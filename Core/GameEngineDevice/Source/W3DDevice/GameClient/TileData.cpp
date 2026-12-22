@@ -46,6 +46,7 @@ TileData::TileData()
 // GeneralsX @feature mrkinglollipop 11/07/2026 Bumps this local mip-extent copy to match TileData.h's
 // 8-level chain (128/64/32/16/8/4/2/1); shadows the header's #defines (as it did
 // before this change) -- kept in sync manually.
+#ifndef WZ_TERRAIN_TILE_64
 #define TILE_PIXEL_EXTENT_MIP1 128
 #define TILE_PIXEL_EXTENT_MIP2 64
 #define TILE_PIXEL_EXTENT_MIP3 32
@@ -54,6 +55,7 @@ TileData::TileData()
 #define TILE_PIXEL_EXTENT_MIP6 4
 #define TILE_PIXEL_EXTENT_MIP7 2
 #define TILE_PIXEL_EXTENT_MIP8 1
+#endif
 
 Bool TileData::hasRGBDataForWidth(Int width)
 {
@@ -103,6 +105,7 @@ void TileData::updateMips()
 
 void TileData::doMip(UnsignedByte *pHiRes, Int hiRow, UnsignedByte *pLoRes)
 {
+	if (hiRow < 2) return; // Warpzone: the 1x1 tail of the 64px chain (WZ_TERRAIN_TILE_64)
 	Int i, j;
 	for (i=0; i<hiRow; i+=2) {
 		for (j=0; j<hiRow; j+=2) {

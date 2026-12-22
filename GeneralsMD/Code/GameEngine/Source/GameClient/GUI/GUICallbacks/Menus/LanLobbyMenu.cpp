@@ -31,6 +31,8 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/WarpzoneText.h"
+
 #include "Common/crc.h"
 #include "Common/GameEngine.h"
 #include "Common/GlobalData.h"
@@ -60,6 +62,40 @@
 #include "GameNetwork/IPEnumeration.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/LANGameInfo.h"
+#include "GameNetwork/WarpzoneRejoin.h"
+#include "GameNetwork/WarpzoneNet.h"
+#include "Common/SplitScreen.h"
+#include "Common/WarpzoneSplit.h"
+#include "Common/WarpzoneServices.h"
+#include "Common/WarpzoneText.h"
+#include "Common/MultiplayerSettings.h"
+#include "GameClient/CampaignManager.h"
+#include "GameClient/MapUtil.h"
+#include "GameClient/GadgetPushButton.h"
+#include <vector>
+
+// Warpzone: rejoining the running game this player dropped out of.
+static Bool s_rejoinRunning = FALSE;
+
+static void rejoinChat(const UnicodeString& text)
+{
+	if (TheLAN)
+		TheLAN->OnChat(UnicodeString::TheEmptyString, TheLAN->GetLocalIP(), text, LANAPIInterface::LANCHAT_SYSTEM);
+}
+
+static void rejoinYes()
+{
+	if (TheLAN && WarpzoneRejoin::clientStart(TheLAN->GetLocalIP()))
+	{
+		s_rejoinRunning = TRUE;
+		rejoinChat(WarpzoneText::get("cnc-rejoin-progress", L"Rejoining the running game..."));
+	}
+}
+
+static void rejoinNo()
+{
+	WarpzoneRejoin::deleteTicket();
+}
 
 Bool LANisShuttingDown = false;
 Bool LANbuttonPushed = false;
@@ -82,7 +118,7 @@ LANPreferences::~LANPreferences()
 
 Bool LANPreferences::loadFromIniFile()
 {
-	if (rts::ClientInstance::getInstanceId() > 1u)
+	if (WarpzoneSplit::sharedUserDir(rts::ClientInstance::getInstanceId()))
 	{
 		AsciiString fname;
 		fname.format("Network_Instance%.2u.ini", rts::ClientInstance::getInstanceId());
@@ -106,6 +142,19 @@ UnicodeString LANPreferences::getUserName()
 		{
 			return ret;
 		}
+	}
+
+	// Warpzone: the player's Warpzone name (split screen: each window's own account)
+	ret = Warpzone::accountName();
+	ret.truncateTo(g_lanPlayerNameLength);
+	if (!ret.isEmpty())
+		return ret;
+
+	// Warpzone: split screen: players 2+ without an account are "Player N" (player 1 keeps the machine's name)
+	if (WarpzoneSplit::index() > 1)
+	{
+		ret = WarpzoneText::get("cnc-split-player", L"Player { $number }", WarpzoneText::Arg("number", (Int)WarpzoneSplit::index()));
+		return ret;
 	}
 
 	if (rts::ClientInstance::getInstanceId() > 1u)
@@ -294,6 +343,8 @@ static NameKeyType buttonClearID = NAMEKEY_INVALID;
 static NameKeyType buttonHostID = NAMEKEY_INVALID;
 static NameKeyType buttonJoinID = NAMEKEY_INVALID;
 static NameKeyType buttonDirectConnectID = NAMEKEY_INVALID;
+static NameKeyType buttonRanked1v1ID = NAMEKEY_INVALID;	// Warpzone: online, RANKED 1V1 / 2V2 right of Clear
+static NameKeyType buttonRanked2v2ID = NAMEKEY_INVALID;
 static NameKeyType buttonChatID = NAMEKEY_INVALID;
 static NameKeyType staticToolTipID = NAMEKEY_INVALID;
 static NameKeyType textEntryPlayerNameID = NAMEKEY_INVALID;
@@ -309,6 +360,9 @@ static GameWindow *buttonClear = nullptr;
 static GameWindow *buttonHost = nullptr;
 static GameWindow *buttonJoin = nullptr;
 static GameWindow *buttonDirectConnect = nullptr;
+static GameWindow *buttonRanked1v1 = nullptr;
+static GameWindow *buttonRanked2v2 = nullptr;
+static std::string s_rankedShown = "-";
 static GameWindow *buttonChat = nullptr;
 static GameWindow *staticToolTip = nullptr;
 static GameWindow *textEntryPlayerName = nullptr;
@@ -355,6 +409,91 @@ static void playerTooltip(GameWindow *window,
 	setLANPlayerTooltip(player);
 }
 
+
+// Warpzone ranked: a push button that looks like `like` (same parent), at x/y of that parent
+static GameWindow *cloneButton(GameWindow *like, const char *idName, Int x, Int y, Int w, Int h)
+{
+	if (like == nullptr || like->winGetParent() == nullptr)
+		return nullptr;
+	GameWindow *parent = like->winGetParent();
+	const NameKeyType id = TheNameKeyGenerator->nameToKey(idName);
+	GameWindow *button = TheWindowManager->winGetWindowFromId(parent, id);
+	if (button)
+		return button;
+	WinInstanceData inst;
+	inst.init();
+	BitSet(inst.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK);
+	inst.m_textLabelString = idName;
+	button = TheWindowManager->gogoGadgetPushButton(parent, WIN_STATUS_ENABLED | (like->winGetStatus() & WIN_STATUS_IMAGE),
+		x, y, w, h, &inst, nullptr, TRUE);
+	if (button == nullptr)
+		return nullptr;
+	button->winSetWindowId(id);
+	for (Int i = 0; i < MAX_DRAW_DATA; ++i)
+	{
+		button->winSetEnabledImage(i, like->winGetEnabledImage(i));
+		button->winSetEnabledColor(i, like->winGetEnabledColor(i));
+		button->winSetEnabledBorderColor(i, like->winGetEnabledBorderColor(i));
+		button->winSetDisabledImage(i, like->winGetDisabledImage(i));
+		button->winSetDisabledColor(i, like->winGetDisabledColor(i));
+		button->winSetDisabledBorderColor(i, like->winGetDisabledBorderColor(i));
+		button->winSetHiliteImage(i, like->winGetHiliteImage(i));
+		button->winSetHiliteColor(i, like->winGetHiliteColor(i));
+		button->winSetHiliteBorderColor(i, like->winGetHiliteBorderColor(i));
+	}
+	button->winSetEnabledTextColors(like->winGetEnabledTextColor(), like->winGetEnabledTextBorderColor());
+	button->winSetDisabledTextColors(like->winGetDisabledTextColor(), like->winGetDisabledTextBorderColor());
+	button->winSetHiliteTextColors(like->winGetHiliteTextColor(), like->winGetHiliteTextBorderColor());
+	if (like->winGetFont())
+		button->winSetFont(like->winGetFont());
+	return button;
+}
+
+// the labels say which queue we wait in
+static void updateRankedButtons()
+{
+	if (!WarpzoneNet::online() || buttonRanked1v1 == nullptr)
+		return;
+	const std::string q = WarpzoneNet::rankedQueue();
+	if (q == s_rankedShown)
+		return;
+	s_rankedShown = q;
+	GadgetButtonSetText(buttonRanked1v1, q == "1v1"
+		? WarpzoneText::get("cnc-ranked-stop", L"STOP")
+		: WarpzoneText::get("cnc-ranked-1v1", L"RANKED 1V1"));
+	if (buttonRanked2v2)
+		GadgetButtonSetText(buttonRanked2v2, q == "2v2"
+			? WarpzoneText::get("cnc-ranked-stop", L"STOP")
+			: WarpzoneText::get("cnc-ranked-2v2", L"RANKED 2V2"));
+}
+
+// the ranked match's host: an official map with a start spot for every player, picked by the
+// match (every ranked match of the same players does not land on the same map), stock cash
+static void pickRankedMap(Int players, UnsignedInt seed)
+{
+	if (!TheMapCache)
+		return;
+	TheMapCache->updateCache();
+	std::vector<AsciiString> maps;
+	for (Int pass = 0; pass < 2 && maps.empty(); ++pass)
+		for (MapCache::iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it)
+		{
+			const MapMetaData &md = it->second;
+			if (md.m_isMultiplayer && md.m_isOfficial && !isCoopCampaignMap(it->first)
+				&& (pass == 0 ? md.m_numPlayers == players : md.m_numPlayers >= players))
+				maps.push_back(it->first);
+		}
+	if (maps.empty())
+		return;
+	const AsciiString map = maps[seed % maps.size()];
+	fprintf(stderr, "Warpzone net: ranked: map %s (%d of %d with %d start spots)\n", map.str(), (Int)(seed % maps.size()) + 1, (Int)maps.size(), players);
+	LANPreferences pref;
+	pref["Map"] = AsciiStringToQuotedPrintable(map);
+	if (TheMultiplayerSettings)
+		pref.setStartingCash(TheMultiplayerSettings->getDefaultStartingMoney());
+	pref.setSuperweaponRestricted(FALSE);
+	pref.write();
+}
 
 //-------------------------------------------------------------------------------------------------
 /** Initialize the Lan Lobby Menu */
@@ -482,6 +621,42 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
 	GadgetListBoxAddEntryText(listboxChatWindow, str, chatSystemColor, -1, 0);
 #endif
 
+	// Warpzone: online, the lobby is the list of Warpzone rooms and our address the virtual one
+	// (with RANKED 1V1 and RANKED 2V2 right of Clear: the Warpzone ladder)
+	buttonRanked1v1ID = TheNameKeyGenerator->nameToKey("LanLobbyMenu.wnd:ButtonWarpzoneRanked1v1");
+	buttonRanked2v2ID = TheNameKeyGenerator->nameToKey("LanLobbyMenu.wnd:ButtonWarpzoneRanked2v2");
+	s_rankedShown = "-";
+	{
+		const Bool ranked = WarpzoneNet::online() && WarpzoneNet::rankedAvailable() && !WarpzoneSplit::active();
+		if (ranked && buttonClear)
+		{
+			Int x, y, w, h;
+			buttonClear->winGetPosition(&x, &y);
+			buttonClear->winGetSize(&w, &h);
+			const Int bw = w * 8 / 5, gap = w / 12;
+			buttonRanked1v1 = cloneButton(buttonClear, "LanLobbyMenu.wnd:ButtonWarpzoneRanked1v1", x + w + gap, y, bw, h);
+			buttonRanked2v2 = cloneButton(buttonClear, "LanLobbyMenu.wnd:ButtonWarpzoneRanked2v2", x + w + 2 * gap + bw, y, bw, h);
+		}
+		else
+		{
+			buttonRanked1v1 = TheWindowManager->winGetWindowFromId(nullptr, buttonRanked1v1ID);
+			buttonRanked2v2 = TheWindowManager->winGetWindowFromId(nullptr, buttonRanked2v2ID);
+		}
+		if (buttonRanked1v1)
+			buttonRanked1v1->winHide(!ranked);
+		if (buttonRanked2v2)
+			buttonRanked2v2->winHide(!ranked);
+		updateRankedButtons();
+	}
+	if (WarpzoneNet::online())
+	{
+		IP = WarpzoneNet::localIP();
+		if (buttonDirectConnect)
+			buttonDirectConnect->winHide(TRUE);
+	}
+	else if (buttonDirectConnect)
+		buttonDirectConnect->winHide(FALSE);
+
 	// TheLAN->init() sets us to be in a LAN menu screen automatically.
 	TheLAN->init();
 	// GeneralsX @build GitHubCopilot 11/04/2026 Log LAN bind attempt from lobby startup path.
@@ -520,6 +695,26 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
 	/* 	fprintf(stderr, "[LAN86] LanLobbyMenuInit RequestLocations initial\n");
 	fflush(stderr); */
 	TheLAN->RequestLocations();
+
+	// Warpzone: offer to rejoin the LAN game this player dropped out of (crash, lost connection).
+	s_rejoinRunning = FALSE;
+	UnicodeString rejoinGame;
+	// (split screen: every player restarts with player 1, nothing to rejoin)
+	if (WarpzoneSplit::active())
+		WarpzoneRejoin::deleteTicket();
+	else if (!LANSocketErrorDetected && !WarpzoneNet::online() && WarpzoneRejoin::hasTicket(&rejoinGame))
+	{
+		if (getenv("CNC_AUTO_REJOIN"))
+		{
+			rejoinYes();
+		}
+		else
+		{
+			UnicodeString body;
+			body = WarpzoneText::get("cnc-rejoin-ask", L"Your last LAN game (host: { $host }) may still be running. The AI has been playing for you. Rejoin it?", WarpzoneText::Arg("host", rejoinGame));
+			MessageBoxYesNo(WarpzoneText::get("cnc-rejoin-title", L"Rejoin game"), body, rejoinYes, rejoinNo);
+		}
+	}
 
 	/*
 	UnicodeString unicodeChat;
@@ -662,6 +857,52 @@ void LanLobbyMenuUpdate( WindowLayout * layout, void *userData)
 
 	if (TheShell->isAnimFinished() && !LANbuttonPushed && TheLAN)
 		TheLAN->update();
+
+	// Warpzone: split screen: player 1 hosts, the others join player 1's game
+	if (TheLAN && !LANbuttonPushed && TheShell->isAnimFinished())
+		SplitScreen::lanLobbyUpdate();
+
+	// Warpzone ranked: the match's host creates the game (the others join it by themselves)
+	{
+		UnsignedInt seed = 0;
+		if (TheLAN && !LANbuttonPushed && TheShell->isAnimFinished() && TheLAN->GetMyGame() == nullptr && WarpzoneNet::takeRankedCreate(seed))
+		{
+			pickRankedMap(WarpzoneNet::rankedPlayers(), seed);
+			TheLAN->RequestGameCreate(UnicodeString::TheEmptyString, FALSE);
+		}
+		updateRankedButtons();
+	}
+
+	// Warpzone: the launcher joined a room: join its game as soon as the lobby knows it
+	if (TheLAN && !LANbuttonPushed && WarpzoneNet::autoJoinHost() != 0 && TheLAN->GetMyGame() == nullptr)
+	{
+		LANGameInfo *game = TheLAN->LookupGameByHost(WarpzoneNet::autoJoinHost());
+		if (game)
+		{
+			WarpzoneNet::autoJoinDone();
+			TheLAN->RequestGameJoin(game);
+		}
+	}
+
+	if (s_rejoinRunning && TheLAN)
+	{
+		const WarpzoneRejoin::ClientState state = WarpzoneRejoin::clientUpdate();
+		if (state == WarpzoneRejoin::CLIENT_DONE)
+		{
+			s_rejoinRunning = FALSE;
+			if (!TheLAN->startRejoinGame(WarpzoneRejoin::clientResult()))
+			{
+				rejoinChat(WarpzoneText::get("cnc-rejoin-start-failed", L"Could not start the running game (map missing?)."));
+				WarpzoneRejoin::deleteTicket();
+			}
+		}
+		else if (state == WarpzoneRejoin::CLIENT_FAILED)
+		{
+			s_rejoinRunning = FALSE;
+			rejoinChat(WarpzoneRejoin::clientError());
+			WarpzoneRejoin::deleteTicket();
+		}
+	}
 
 	if (LANSocketErrorDetected == TRUE) {
 		LANSocketErrorDetected = FALSE;
@@ -816,6 +1057,7 @@ WindowMsgHandledType LanLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 					TheShell->pop();
 					delete TheLAN;
 					TheLAN = nullptr;
+					WarpzoneNet::setOnline(FALSE);
 					//TheTransitionHandler->reverse("LanLobbyFade");
 
 				}
@@ -867,6 +1109,16 @@ WindowMsgHandledType LanLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 					if (!txtInput.isEmpty()) {
 						TheLAN->RequestPlayerChat(txtInput);
 					}
+				}
+				else if (controlID == buttonRanked1v1ID && WarpzoneNet::online())
+				{
+					WarpzoneNet::toggleRanked("1v1");
+					updateRankedButtons();
+				}
+				else if (controlID == buttonRanked2v2ID && WarpzoneNet::online())
+				{
+					WarpzoneNet::toggleRanked("2v2");
+					updateRankedButtons();
 				}
 				else if (controlID == buttonDirectConnectID)
 				{

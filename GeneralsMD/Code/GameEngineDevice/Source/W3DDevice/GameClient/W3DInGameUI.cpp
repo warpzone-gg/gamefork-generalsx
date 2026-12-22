@@ -51,6 +51,7 @@
 #include "WW3D2/hanim.h"
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
+#include "Common/WarpzonePerf.h"
 
 
 
@@ -388,7 +389,10 @@ void W3DInGameUI::reset()
 void W3DInGameUI::draw()
 {
 	TheDisplay->beginBatch();
-	preDraw();
+	{
+		WZ_PERF("u.preDraw");
+		preDraw();
+	}
 
 	// draw selection region if drag selecting
 	if( m_isDragSelecting )
@@ -430,17 +434,29 @@ void W3DInGameUI::draw()
 	if (!g_UT_startTiming)
 #endif
 
-	postDraw();
+	{
+		WZ_PERF("u.postDraw");
+		postDraw();
+	}
 
-	TheWindowManager->winRepaint();
+	{
+		WZ_PERF("u.windows");
+		TheWindowManager->winRepaint();
+	}
 
-	postWindowDraw();
+	{
+		WZ_PERF("u.postWindow");
+		postWindowDraw();
+	}
 
 #ifdef EXTENDED_STATS
 	}
 #endif
 
-	TheDisplay->endBatch();
+	{
+		WZ_PERF("u.endBatch");
+		TheDisplay->endBatch();
+	}
 
 }
 

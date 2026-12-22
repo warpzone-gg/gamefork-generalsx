@@ -34,6 +34,7 @@
 #include "Common/GameEngine.h"
 //#include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/udp.h"
+#include "GameNetwork/WarpzoneNet.h"
 
 #if defined(_WIN32) && defined(_MSC_VER)
 typedef int socklen_t;
@@ -120,10 +121,15 @@ AsciiString GetWSAErrorString( Int error )
 UDP::UDP()
 {
   fd=0;
+  m_virtual=FALSE;
+  m_vport=0;
+  m_lastError=0;
 }
 
 UDP::~UDP()
 {
+	if (m_virtual)
+		WarpzoneNet::unbindPort(m_vport);
 	if (fd)
 		closesocket(fd);
 }
@@ -153,6 +159,19 @@ Int UDP::Bind(UnsignedInt IP,UnsignedShort Port)
   UnsignedShort portHostOrder = Port;
   (void)ipHostOrder;
   (void)portHostOrder;
+
+  // Warpzone: online play runs every game socket over Warpzone rooms
+  if (WarpzoneNet::online())
+  {
+    if (m_virtual)
+      WarpzoneNet::unbindPort(m_vport);
+    m_virtual=TRUE;
+    m_vport=Port;
+    myIP=WarpzoneNet::localIP();
+    myPort=Port;
+    WarpzoneNet::bindPort(Port);
+    return(OK);
+  }
 
   IP=htonl(IP);
   Port=htons(Port);
@@ -253,6 +272,9 @@ Int UDP::Write(const unsigned char *msg,UnsignedInt len,UnsignedInt IP,UnsignedS
   // This happens frequently
   if ((IP==0)||(port==0)) return(ADDRNOTAVAIL);
 
+  if (m_virtual)
+    return WarpzoneNet::write(m_vport, msg, len, IP, port);
+
 #ifdef _UNIX
   errno=0;
 #endif
@@ -288,6 +310,9 @@ Int UDP::Read(unsigned char *msg,UnsignedInt len,sockaddr_in *from)
   Int retval;
   // GeneralsX @bugfix BenderAI 13/02/2026 Use socklen_t for POSIX socket functions (fighter19 pattern)
   socklen_t alen=sizeof(sockaddr_in);
+
+  if (m_virtual)
+    return WarpzoneNet::read(m_vport, msg, len, from);
 
   if (from!=nullptr)
   {
@@ -509,6 +534,7 @@ int UDP::Wait(Int sec,Int usec,fd_set &givenSet,fd_set &returnSet)
 
 Int UDP::SetInputBuffer(UnsignedInt bytes)
 {
+  if (m_virtual) return(OK);
    int retval,arg=bytes;
 
    retval=setsockopt(fd,SOL_SOCKET,SO_RCVBUF,
@@ -523,6 +549,7 @@ Int UDP::SetInputBuffer(UnsignedInt bytes)
 
 Int UDP::SetOutputBuffer(UnsignedInt bytes)
 {
+  if (m_virtual) return(OK);
    int retval,arg=bytes;
 
    retval=setsockopt(fd,SOL_SOCKET,SO_SNDBUF,
@@ -560,6 +587,7 @@ int UDP::GetOutputBuffer()
 
 Int UDP::AllowBroadcasts(Bool status)
 {
+  if (m_virtual) return TRUE;
 	int retval;
 	BOOL val = status;
 	retval = setsockopt(fd, SOL_SOCKET, SO_BROADCAST, (char *)&val, sizeof(BOOL));

@@ -94,3 +94,11 @@ logs_*.zip
 /cmake/ngmp_env.cmake
 references/GameClient/
 references/GameServer/
+
+## Warpzone project (tools, caches and build output stay out of git)
+/.toolchain/
+/.state/
+/scratch/
+/dist/
+/logs/
+/docs/spec/

@@ -71,6 +71,7 @@
 #include "GameNetwork/GameSpy/MainMenuUtils.h"
 
 #include "GameClient/InGameUI.h"
+#include "Common/WarpzoneGameSwitch.h"
 
 // GeneralsX @feature BenderAI 21/04/2026 In-game update checker
 #ifdef SAGE_UPDATE_CHECK
@@ -395,6 +396,87 @@ GameWindow *win = nullptr;
 }
 
 // GeneralsX @tweak BenderAI 31/03/2026 Print fixed project watermark in optional main-menu LabelVersion widget.
+//-------------------------------------------------------------------------------------------------
+// Warpzone: the ZERO HOUR button (one catalog entry for both games, WarpzoneGameSwitch.h),
+// dressed like Solo Play and placed below the stock buttons (as in Zero Hour's main menu).
+//-------------------------------------------------------------------------------------------------
+static GameWindow *buttonSwitchGame = nullptr;
+
+// a push button dressed like Solo Play, `row` rows below Exit Game (row 1 = the first one)
+static GameWindow *createMenuButton(const char *idName, Int row, const char *label, const wchar_t *tooltip, const wchar_t *text)
+{
+	if (buttonSinglePlayer == nullptr)
+		return nullptr;
+	const NameKeyType id = TheNameKeyGenerator->nameToKey(idName);
+	GameWindow *like = buttonSinglePlayer;
+	// a child of the full-screen menu window: the button panel is only as tall as its buttons
+	GameWindow *parent = parentMainMenu;
+	GameWindow *button = TheWindowManager->winGetWindowFromId(parent, id);
+	if (button)
+		return button;
+	Int x, y, w, h, px, py;
+	like->winGetScreenPosition(&x, &y);
+	parent->winGetScreenPosition(&px, &py);
+	x -= px;
+	y -= py;
+	like->winGetSize(&w, &h);
+	// rows below Exit Game, at the spacing of the stock buttons
+	Int step = h + h / 3;
+	if (buttonMultiPlayer)
+	{
+		Int mx, my;
+		buttonMultiPlayer->winGetScreenPosition(&mx, &my);
+		my -= py;
+		if (my > y)
+			step = my - y;
+	}
+	if (buttonExit)
+	{
+		Int ex, ey;
+		buttonExit->winGetScreenPosition(&ex, &ey);
+		y = ey - py + step / 3 + row * step;
+	}
+	else
+		y = y - row * step;
+	WinInstanceData inst;
+	inst.init();
+	BitSet(inst.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK);
+	inst.m_textLabelString = label;
+	inst.setTooltipText(tooltip);
+	button = TheWindowManager->gogoGadgetPushButton(parent, WIN_STATUS_ENABLED | (like->winGetStatus() & WIN_STATUS_IMAGE),
+		x, y, w, h, &inst, nullptr, TRUE);
+	if (button == nullptr)
+		return nullptr;
+	button->winSetWindowId(id);
+	// clicks go where Solo Play's go (the main menu's system callback)
+	for (Int i = 0; i < MAX_DRAW_DATA; ++i)
+	{
+		button->winSetEnabledImage(i, like->winGetEnabledImage(i));
+		button->winSetEnabledColor(i, like->winGetEnabledColor(i));
+		button->winSetEnabledBorderColor(i, like->winGetEnabledBorderColor(i));
+		button->winSetDisabledImage(i, like->winGetDisabledImage(i));
+		button->winSetDisabledColor(i, like->winGetDisabledColor(i));
+		button->winSetDisabledBorderColor(i, like->winGetDisabledBorderColor(i));
+		button->winSetHiliteImage(i, like->winGetHiliteImage(i));
+		button->winSetHiliteColor(i, like->winGetHiliteColor(i));
+		button->winSetHiliteBorderColor(i, like->winGetHiliteBorderColor(i));
+	}
+	button->winSetEnabledTextColors(like->winGetEnabledTextColor(), like->winGetEnabledTextBorderColor());
+	button->winSetDisabledTextColors(like->winGetDisabledTextColor(), like->winGetDisabledTextBorderColor());
+	button->winSetHiliteTextColors(like->winGetHiliteTextColor(), like->winGetHiliteTextBorderColor());
+	if (like->winGetFont())
+		button->winSetFont(like->winGetFont());
+	GadgetButtonSetText(button, UnicodeString(text));
+	return button;
+}
+
+static void createSwitchGameButton()
+{
+	if (WarpzoneGameSwitch::available())
+		buttonSwitchGame = createMenuButton("MainMenu.wnd:ButtonWarpzoneSwitchGame", 1, "WarpzoneSwitchGame",
+			L"Play Command & Conquer: Generals - Zero Hour", L"ZERO HOUR");
+}
+
 static void initLabelVersion()
 {
 	NameKeyType versionID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:LabelVersion" );
@@ -425,7 +507,8 @@ static void initLabelVersion()
 			instData.m_style = GWS_STATIC_TEXT | GWS_MOUSE_TRACK;
 			instData.m_textLabelString = "GeneralsXCreditLabel";
 
-			const Int width = TheDisplay->getWidth() - 16;
+			// GeneralsX @feature ClaudeCode 22/11/2026 Relative to the main menu parent, which spans the UI layout rect.
+			const Int width = TheDisplay->getUILayoutWidth() - 16;
 			const Int height = 28;
 			const Int x = 8;
 			const Int y = TheDisplay->getHeight() - height - 8;
@@ -608,6 +691,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 #endif
 
 	initLabelVersion();
+	createSwitchGameButton();
 
 	//TheShell->registerWithAnimateManager(buttonCampaign, WIN_ANIMATION_SLIDE_LEFT, TRUE, 800);
 	//TheShell->registerWithAnimateManager(buttonSkirmish, WIN_ANIMATION_SLIDE_LEFT, TRUE, 600);
@@ -852,6 +936,16 @@ void ResolutionDialogUpdate()
 void DownloadMenuUpdate( WindowLayout *layout, void *userData );
 void MainMenuUpdate( WindowLayout *layout, void *userData )
 {
+	// Warpzone: the ZERO HOUR button shows with the main buttons (not with the Solo Play / Multiplayer lists)
+	if (buttonSwitchGame && buttonSinglePlayer)
+	{
+		Bool shown = TRUE;
+		for (GameWindow *w = buttonSinglePlayer; w != nullptr && w != parentMainMenu; w = w->winGetParent())
+			if (w->winIsHidden())
+				shown = FALSE;
+		if (buttonSwitchGame->winIsHidden() == shown)
+			buttonSwitchGame->winHide(!shown);
+	}
 // GeneralsX @feature BenderAI 21/04/2026 Poll background update check; create dynamic button when update found
 #ifdef SAGE_UPDATE_CHECK
 	if (updateNotifyButton == nullptr)
@@ -864,7 +958,8 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 			const Int btnW = 260;
 			const Int btnH = 26;
 			const Int margin = 8;
-			const Int x = TheDisplay->getWidth()  - btnW - margin;
+			// GeneralsX @feature ClaudeCode 22/11/2026 Relative to the main menu parent, which spans the UI layout rect.
+			const Int x = TheDisplay->getUILayoutWidth()  - btnW - margin;
 			const Int y = TheDisplay->getHeight() - btnH - margin;
 
 			WinInstanceData instData;
@@ -1346,6 +1441,13 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 
 			if(buttonPushed)
 				break;
+			if (buttonSwitchGame != nullptr && control == buttonSwitchGame)
+			{
+				// the start program starts Zero Hour instead (WarpzoneGameSwitch.h)
+				WarpzoneGameSwitch::requestedExit() = WarpzoneGameSwitch::EXIT_ZEROHOUR;
+				quitCallback();
+				break;
+			}
 #if defined(RTS_DEBUG)
 			if( control == buttonCampaign )
 			{

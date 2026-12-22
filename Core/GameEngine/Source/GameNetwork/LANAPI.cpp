@@ -28,6 +28,7 @@
 #include "Common/GameState.h"
 #include "Common/Registry.h"
 #include "GameNetwork/LANAPI.h"
+#include "GameNetwork/WarpzoneNet.h"
 #include "GameNetwork/networkutil.h"
 #include "Common/GlobalData.h"
 #include "Common/RandomValue.h"
@@ -105,7 +106,11 @@ void LANAPI::init()
 	m_transport->init(m_localIP, lobbyPort);
 #else
 	// GeneralsX @feature Mr. Meesseeks 11/07/2026 Bind to INADDR_ANY on POSIX to reliably receive broadcasts across interfaces.
-	m_transport->init(INADDR_ANY, lobbyPort);
+	// Warpzone: multi client instances on one machine each bind their own loopback address.
+	if (LANInterfaceDevice::multiInstanceLoopbackIP() != 0)
+		m_transport->init(LANInterfaceDevice::multiInstanceLoopbackIP(), lobbyPort);
+	else
+		m_transport->init(INADDR_ANY, lobbyPort);
 #endif
 	m_transport->allowBroadcasts(true);
 
@@ -405,6 +410,18 @@ void LANAPI::update()
 	{
 		return;
 	}
+
+	// Warpzone: online play (rooms as a virtual LAN, WarpzoneNet)
+	if (WarpzoneNet::online())
+	{
+		m_actionTimeout = 30000;	// joining goes through the Warpzone server first
+		WarpzoneNet::lanUpdate(m_currentGame != nullptr, m_currentGame != nullptr && AmIHost());
+		UnicodeString wzStatus = WarpzoneNet::takeStatus();
+		if (!wzStatus.isEmpty())
+			OnChat(UnicodeString::TheEmptyString, m_localIP, wzStatus, LANCHAT_SYSTEM);
+	}
+	else
+		m_actionTimeout = 5000;
 
 	// Let the UDP socket breathe
 	if ((m_transport->update() == FALSE) && (LANSocketErrorDetected == FALSE)) {
@@ -1408,7 +1425,10 @@ Bool LANAPI::SetLocalIP( UnsignedInt localIP )
 	retval = m_transport->init(m_localIP, lobbyPort);
 #else
 	// GeneralsX @feature Mr. Meesseeks 11/07/2026 Bind to INADDR_ANY on POSIX to reliably receive broadcasts across interfaces.
-	retval = m_transport->init(INADDR_ANY, lobbyPort);
+	if (LANInterfaceDevice::multiInstanceLoopbackIP() != 0)
+		retval = m_transport->init(m_localIP, lobbyPort);
+	else
+		retval = m_transport->init(INADDR_ANY, lobbyPort);
 #endif
 	m_transport->allowBroadcasts(true);
 	/* 	fprintf(stderr, "[LAN86] SetLocalIP result init=%d allowBroadcasts=%d local=%d.%d.%d.%d:%d\n",

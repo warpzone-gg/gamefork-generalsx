@@ -61,7 +61,8 @@ IDI_ApplicationIcon     ICON    DISCARDABLE     "Generals.ico"
 // Bitmap
 //
 
-IDB_LOAD_SCREEN         BITMAP  DISCARDABLE     "Install_Final.bmp"
+// Warpzone: no IDB_LOAD_SCREEN: Install_Final.bmp is empty in the source release (llvm-rc refuses
+// it) and WinMain loads the load screen from the game folder anyway (as Zero Hour does).
 #endif    // English (U.S.) resources
 /////////////////////////////////////////////////////////////////////////////
 

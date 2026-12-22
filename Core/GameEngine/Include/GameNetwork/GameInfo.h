@@ -85,8 +85,14 @@ public:
 	 }
 	Int getPlayerTemplate() const { return m_playerTemplate; }
 
+	// Warpzone archon mode: the team setting is -1 (none), 0..3 (team 1-4) or ARCHON_TEAM_BASE + 0..3
+	// ("Archon 1-4": that team, and all humans on it share the army of its first human).
+	// getTeamNumber() is the alliance team either way; getTeamSetting() is what the lobby sends.
+	enum { ARCHON_TEAM_BASE = MAX_SLOTS/2 };
 	void setTeamNumber( Int teamNumber ) { m_teamNumber = teamNumber; }
-	Int getTeamNumber() const { return m_teamNumber; }
+	Int getTeamNumber() const { return m_teamNumber >= ARCHON_TEAM_BASE ? m_teamNumber - ARCHON_TEAM_BASE : m_teamNumber; }
+	Int getTeamSetting() const { return m_teamNumber; }
+	Bool isArchonTeam() const { return m_teamNumber >= ARCHON_TEAM_BASE; }
 
 	void setName( UnicodeString name ) { m_name = name; }
 	UnicodeString getName() const { return m_name; }
@@ -121,6 +127,7 @@ public:
 
 	void setLastFrameInGame( UnsignedInt frame ) { m_lastFrameInGame = frame; }
 	void markAsDisconnected() { m_disconnected = TRUE; }
+	void markAsReconnected() { m_disconnected = FALSE; m_lastFrameInGame = 0; }	///< Warpzone: the player rejoined the running game.
 	UnsignedInt lastFrameInGame() const { return m_lastFrameInGame; }
 	Bool disconnected() const { return isHuman() && m_disconnected; }
 
@@ -164,6 +171,8 @@ public:
 
 	Int getNumPlayers() const;									///< How many players (human and AI) are in the game?
 	Int getNumNonObserverPlayers() const;				///< How many non-observer players (human and AI) are in the game?
+	Int getArchonCommanderSlot( Int slotNum ) const;	///< Warpzone: slot whose army this human slot shares (archon team), or -1
+	Int getNumArmies() const;										///< Warpzone: non-observer players that get their own army (archon followers do not)
 	Int getMaxPlayers() const;									///< How many players (human and AI) can be in the game?
 
 	void enterGame();														///< Mark us as having entered the game

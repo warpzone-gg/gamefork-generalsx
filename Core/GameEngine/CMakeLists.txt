@@ -22,6 +22,7 @@ set(GAMEENGINE_SRC
 #    Include/Common/BuildAssistant.h
 #    Include/Common/ClientUpdateModule.h
     Include/Common/CommandLine.h
+    Include/Common/WarpzoneMods.h
     Include/Common/crc.h
     Include/Common/CRCDebug.h
 #    Include/Common/CriticalSection.h
@@ -103,6 +104,10 @@ set(GAMEENGINE_SRC
 #    Include/Common/Recorder.h
 #    Include/Common/Registry.h
     Include/Common/ReplaySimulation.h
+    Include/Common/BotMatch.h
+    Include/Common/BotElo.h
+    Include/Common/BotRatings.h
+    Include/Common/WarpzoneText.h
 #    Include/Common/ResourceGatheringManager.h
 #    Include/Common/Science.h
 #    Include/Common/ScopedMutex.h
@@ -200,6 +205,8 @@ set(GAMEENGINE_SRC
     Include/GameClient/IMEManager.h
 #    Include/GameClient/InGameUI.h
     Include/GameClient/Intro.h
+    Include/GameClient/Gamepad.h
+    Include/GameClient/TouchTeams.h
     Include/GameClient/Keyboard.h
 #    Include/GameClient/KeyDefs.h
     Include/GameClient/LanguageFilter.h
@@ -550,6 +557,8 @@ set(GAMEENGINE_SRC
 #    Include/GameNetwork/GUIUtil.h
     Include/GameNetwork/IPEnumeration.h
     Include/GameNetwork/LANAPI.h
+    Include/GameNetwork/WarpzoneRejoin.h
+    Include/GameNetwork/WarpzoneNet.h
     Include/GameNetwork/LANAPICallbacks.h
     Include/GameNetwork/LANGameInfo.h
     Include/GameNetwork/LANInterfaceDevice.h
@@ -584,6 +593,7 @@ set(GAMEENGINE_SRC
     Source/Common/Bezier/BezierSegment.cpp
 #    Source/Common/BitFlags.cpp
     Source/Common/CommandLine.cpp
+    Source/Common/WarpzoneMods.cpp
     Source/Common/crc.cpp
     Source/Common/CRCDebug.cpp
     Source/Common/DamageFX.cpp
@@ -636,6 +646,8 @@ set(GAMEENGINE_SRC
     Source/Common/RandomValue.cpp
 #    Source/Common/Recorder.cpp
     Source/Common/ReplaySimulation.cpp
+    Source/Common/BotMatch.cpp
+    Source/Common/WarpzoneText.cpp
     Source/Common/RTS/AcademyStats.cpp
 #    Source/Common/RTS/ActionManager.cpp
 #    Source/Common/RTS/Energy.cpp
@@ -825,6 +837,8 @@ set(GAMEENGINE_SRC
     Source/GameClient/GUI/WindowVideoManager.cpp
     Source/GameClient/GUI/WinInstanceData.cpp
 #    Source/GameClient/InGameUI.cpp
+    Source/GameClient/Input/Gamepad.cpp
+    Source/GameClient/Input/TouchTeams.cpp
     Source/GameClient/Input/Keyboard.cpp
     Source/GameClient/Input/Mouse.cpp
     Source/GameClient/Intro.cpp
@@ -1158,6 +1172,8 @@ set(GAMEENGINE_SRC
 #    Source/GameNetwork/GUIUtil.cpp
     Source/GameNetwork/IPEnumeration.cpp
     Source/GameNetwork/LANAPI.cpp
+    Source/GameNetwork/WarpzoneRejoin.cpp
+    Source/GameNetwork/WarpzoneNet.cpp
     Source/GameNetwork/LANAPICallbacks.cpp
     Source/GameNetwork/LANAPIhandlers.cpp
     Source/GameNetwork/LANGameInfo.cpp

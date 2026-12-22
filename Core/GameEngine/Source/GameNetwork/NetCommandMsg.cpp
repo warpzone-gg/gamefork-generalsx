@@ -154,6 +154,7 @@ GameMessage *NetGameCommandMsg::constructGameMessage() const
 	GameMessage *retval = newInstance(GameMessage)(m_type);
 
 	retval->friend_setPlayerIndex(ThePlayerList->getPlayerFromSlotIndex(getPlayerID())->getPlayerIndex());
+	retval->friend_setSenderSlot(getPlayerID());
 
 	for (size_t i = 0; i < m_argList.size(); ++i) {
 		const GameMessageArgument* arg = m_argList[i];

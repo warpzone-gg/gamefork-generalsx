@@ -152,6 +152,7 @@ public:
 	void incrementRenderedObjectCount() { m_renderedObjectCount++; }
 
 	Bool skipCurrentIntroStage();
+	Bool isIntroPlaying() const { return m_intro != nullptr; }	///< Warpzone: logo/sizzle intro still running
 
 	static Bool isMovieAbortRequested();
 

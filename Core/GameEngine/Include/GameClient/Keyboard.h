@@ -128,6 +128,13 @@ protected:
 	/** get the key data for a single key, KEY_NONE should be returned when
 	no key data is available to get anymore, you must implement this for your device */
 	virtual void getKey( KeyboardIO *key ) = 0;
+public:
+	/// Warpzone: gamepad support, a key down/up appended to the device's keys in the next update
+	void injectKey( UnsignedByte key, Bool down );
+protected:
+	enum { NUM_INJECTED_KEYS = 16 };
+	KeyboardIO m_injectedKeys[ NUM_INJECTED_KEYS ];
+	Int m_injectedKeyCount;
 
 	// internal methods to update the key states
 	void initKeyNames();  ///< initialize the key names table

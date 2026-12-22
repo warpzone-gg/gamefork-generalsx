@@ -28,6 +28,8 @@
 
 #include "StdDevice/Common/StdLANInterface.h"
 #include "Common/Debug.h"
+#include "GameClient/ClientInstance.h"
+#include "GameNetwork/WarpzoneNet.h"
 
 #ifndef _WIN32
 #include <arpa/inet.h>
@@ -311,19 +313,48 @@ Int LANInterfaceDevice::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddr
 	return StdLANInterface::getLocalHostAddresses(outAddrs, maxAddrs);
 }
 
+UnsignedInt LANInterfaceDevice::multiInstanceLoopbackIP()
+{
+	if (!rts::ClientInstance::isMultiInstance())
+		return 0;
+	return (127u << 24) | (rts::ClientInstance::getInstanceId() & 0xFFFFFFu);
+}
+
 Int LANInterfaceDevice::getSubnetBroadcastAddresses(UnsignedInt localIP, UnsignedInt *outAddrs, Int maxAddrs)
 {
+	// Warpzone: online, the "LAN" is the Warpzone room
+	if (WarpzoneNet::online())
+	{
+		if (maxAddrs < 1)
+			return 0;
+		outAddrs[0] = 0xFFFFFFFFu;
+		return 1;
+	}
+	if (multiInstanceLoopbackIP() != 0)
+	{
+		Int count = 0;
+		for (UnsignedInt n = 1; n <= 8 && count < maxAddrs; ++n)
+			outAddrs[count++] = (127u << 24) | n;
+		return count;
+	}
 	return StdLANInterface::getSubnetBroadcastAddresses(localIP, outAddrs, maxAddrs);
 }
 
 // GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Bridge isLocalHostAddress to StdLANInterface on POSIX.
 Bool LANInterfaceDevice::isLocalHostAddress(UnsignedInt ip)
 {
+	if (WarpzoneNet::online())
+		return ip != 0 && ip == WarpzoneNet::localIP();
+	const UnsignedInt own = multiInstanceLoopbackIP();
+	if (own != 0 && (ip >> 24) == 127)
+		return ip == own;
 	return StdLANInterface::isLocalHostAddress(ip);
 }
 
 // GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Bridge isRealLocalInterfaceAddress to StdLANInterface on POSIX.
 Bool LANInterfaceDevice::isRealLocalInterfaceAddress(UnsignedInt ip)
 {
+	if (WarpzoneNet::online())
+		return FALSE;
 	return StdLANInterface::isRealLocalInterfaceAddress(ip);
 }

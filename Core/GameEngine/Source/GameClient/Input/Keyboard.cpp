@@ -130,6 +130,15 @@ void Keyboard::updateKeys()
 	}
 	while( m_keys[ index++ ].key != KEY_NONE );
 
+	// Warpzone: append the gamepad's keys before the terminator
+	index--;
+	for( Int i = 0; i < m_injectedKeyCount && index < NUM_KEYS - 1; ++i )
+		m_keys[ index++ ] = m_injectedKeys[ i ];
+	m_keys[ index ].key = KEY_NONE;
+	m_keys[ index ].state = 0;
+	m_keys[ index ].status = KeyboardIO::STATUS_UNUSED;
+	m_injectedKeyCount = 0;
+
 	// update keyboard status array
 	index = 0;
 	while( m_keys[ index ].key != KEY_NONE )
@@ -201,6 +210,17 @@ void Keyboard::updateKeys()
 
 //-------------------------------------------------------------------------------------------------
 /** check key repeat timing, TRUE is returned if repeat is occurring */
+//-------------------------------------------------------------------------------------------------
+void Keyboard::injectKey( UnsignedByte key, Bool down )
+{
+	if( m_injectedKeyCount >= NUM_INJECTED_KEYS )
+		return;
+	KeyboardIO &io = m_injectedKeys[ m_injectedKeyCount++ ];
+	io.key = key;
+	io.status = KeyboardIO::STATUS_UNUSED;
+	io.state = down ? KEY_STATE_DOWN : KEY_STATE_UP;
+}
+
 //-------------------------------------------------------------------------------------------------
 Bool Keyboard::checkKeyRepeat()
 {
@@ -702,6 +722,7 @@ Keyboard::Keyboard()
 	memset( m_keyStatus, 0, sizeof( m_keyStatus ) );
 	memset( m_keyRepeatTimeMsec, 0, sizeof( m_keyRepeatTimeMsec ) );
 	m_modifiers = KEY_STATE_NONE;
+	m_injectedKeyCount = 0;
 	m_shift2Key = KEY_NONE;
 
 	memset( m_keyNames, 0, sizeof( m_keyNames ) );

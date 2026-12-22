@@ -62,6 +62,19 @@ WindowLayout *popupCommunicatorLayout = nullptr;
 //-------------------------------------------------------------------------------------------------
 /** Input procedure for the left HUD */
 //-------------------------------------------------------------------------------------------------
+static Bool s_touchRadarDrag = FALSE; ///< the finger went down on the minimap: drags move the view
+
+/// Warpzone: touch screen rules for the minimap, on Android (WARPZONE_TOUCH_UI=1 elsewhere, tests)
+static Bool touchMinimap()
+{
+#if defined(__ANDROID__)
+	return TRUE;
+#else
+	static const Bool on = getenv("WARPZONE_TOUCH_UI") && getenv("WARPZONE_TOUCH_UI")[0] == '1';
+	return on;
+#endif
+}
+
 WindowMsgHandledType LeftHUDInput( GameWindow *window, UnsignedInt msg,
 																	 WindowMsgData mData1, WindowMsgData mData2 )
 {
@@ -217,7 +230,31 @@ WindowMsgHandledType LeftHUDInput( GameWindow *window, UnsignedInt msg,
 		// ------------------------------------------------------------------------
 		case GWM_RIGHT_UP:// Here to eat
 		case GWM_LEFT_UP:// Here to eat
+			s_touchRadarDrag = FALSE;
 			break;
+
+		// Warpzone: a finger dragged over the minimap keeps the view under it (absolute), also when
+		// it slides past the minimap's edge.
+		case GWM_LEFT_DRAG:
+		{
+			if( !s_touchRadarDrag )
+				break;
+			ICoord2D mouse, size, screenPos, radar;
+			Coord3D world;
+			mouse.x = mData1 & 0xFFFF;
+			mouse.y = mData1 >> 16;
+			window->winGetScreenPosition( &screenPos.x, &screenPos.y );
+			window->winGetSize( &size.x, &size.y );
+			mouse.x = std::clamp( mouse.x - screenPos.x, 0, size.x - 1 );
+			mouse.y = std::clamp( mouse.y - screenPos.y, 0, size.y - 1 );
+			ICoord2D ul, lr;
+			TheRadar->findDrawPositions( 0, 0, size.x, size.y, &ul, &lr );
+			mouse.x = std::clamp( mouse.x, ul.x, lr.x );
+			mouse.y = std::clamp( mouse.y, ul.y, lr.y );
+			if( TheRadar->localPixelToRadar( &mouse, &radar ) && TheRadar->radarToWorld( &radar, &world ) )
+				TheTacticalView->userLookAt( &world );
+			break;
+		}
 
 		case GWM_RIGHT_DOWN:
 		case GWM_LEFT_DOWN:
@@ -258,6 +295,21 @@ WindowMsgHandledType LeftHUDInput( GameWindow *window, UnsignedInt msg,
 
 				const DrawableList *drawableList = TheInGameUI->getAllSelectedLocalDrawables(); // locally-owned only
 
+				// Warpzone (2026-11-29): on touch screens the minimap moves the view, it never
+				// sends units (a tap = left, a long press = right click); only a superweapon waiting
+				// for its target is still aimed through it.
+				{
+					const CommandButton *command = TheInGameUI->getGUICommand();
+					const Bool aiming = command &&
+						(command->getCommandType() == GUI_COMMAND_SPECIAL_POWER || command->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT) &&
+						BitIsSet( command->getOptions(), NEED_TARGET_POS );
+					if( touchMinimap() && !aiming )
+					{
+						TheTacticalView->userLookAt( &world );
+						s_touchRadarDrag = ( msg == GWM_LEFT_DOWN );
+						break;
+					}
+				}
 				// see if the user wants to move the tactical view
 				if (	drawableList->empty() ||
 					(! TheGlobalData->m_useAlternateMouse && msg == GWM_RIGHT_DOWN) ||

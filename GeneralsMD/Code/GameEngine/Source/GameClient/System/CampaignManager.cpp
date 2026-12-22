@@ -52,6 +52,8 @@
 //-----------------------------------------------------------------------------
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/WarpzoneText.h"
+
 #include "GameClient/CampaignManager.h"
 
 #include "Common/INI.h"
@@ -517,3 +519,63 @@ Mission::~Mission()
 
 }
 
+
+//-----------------------------------------------------------------------------
+// Warpzone co-op campaign
+//-----------------------------------------------------------------------------
+static Bool isCoopCampaign( const Campaign *campaign )
+{
+	return campaign && !campaign->m_isChallengeCampaign &&
+		(campaign->m_name.compareNoCase("USA") == 0 || campaign->m_name.compareNoCase("GLA") == 0 ||
+		 campaign->m_name.compareNoCase("China") == 0);
+}
+
+Mission *CampaignManager::findCoopMission( const AsciiString& mapName, Campaign **campaignOut, Int *missionNumberOut )
+{
+	if (mapName.isEmpty())
+		return nullptr;
+	for (CampaignListIt cit = m_campaignList.begin(); cit != m_campaignList.end(); ++cit)
+	{
+		Campaign *campaign = *cit;
+		if (!isCoopCampaign(campaign))
+			continue;
+		Int number = 0;
+		for (Campaign::MissionListIt mit = campaign->m_missions.begin(); mit != campaign->m_missions.end(); ++mit)
+		{
+			++number;
+			if ((*mit)->m_mapName.compareNoCase(mapName) == 0)
+			{
+				if (campaignOut)
+					*campaignOut = campaign;
+				if (missionNumberOut)
+					*missionNumberOut = number;
+				return *mit;
+			}
+		}
+	}
+	return nullptr;
+}
+
+void CampaignManager::getCoopMissionMaps( std::vector<AsciiString>& maps )
+{
+	for (CampaignListIt cit = m_campaignList.begin(); cit != m_campaignList.end(); ++cit)
+	{
+		if (!isCoopCampaign(*cit))
+			continue;
+		for (Campaign::MissionListIt mit = (*cit)->m_missions.begin(); mit != (*cit)->m_missions.end(); ++mit)
+			maps.push_back((*mit)->m_mapName);
+	}
+}
+
+UnicodeString CampaignManager::getCoopMissionDisplayName( const AsciiString& mapName )
+{
+	Campaign *campaign = nullptr;
+	Int number = 0;
+	UnicodeString name;
+	if (!findCoopMission(mapName, &campaign, &number))
+		return name;
+	const UnicodeString campaignName = campaign->m_name.compareNoCase("USA") == 0 ? WarpzoneText::get("cnc-coop-usa", L"USA") :
+		campaign->m_name.compareNoCase("GLA") == 0 ? WarpzoneText::get("cnc-coop-gla", L"GLA") : WarpzoneText::get("cnc-coop-china", L"China");
+	name = WarpzoneText::get("cnc-coop-mission", L"Co-op: { $campaign } { $number }", WarpzoneText::Arg("campaign", campaignName), WarpzoneText::Arg("number", number));
+	return name;
+}

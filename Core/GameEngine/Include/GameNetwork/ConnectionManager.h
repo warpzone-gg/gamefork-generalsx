@@ -97,6 +97,13 @@ public:
 
 	void voteForPlayerDisconnect(Int slot);														///< Register a vote for a player to be disconnected.
 
+	// Warpzone rejoin of a running game.
+	void readdPlayer(Int slot, UnsignedInt ip, UnsignedInt zeroFrom, UnsignedInt zeroTo, UnsignedInt graceMs);	///< the dropped slot is back; its frames [zeroFrom, zeroTo) are empty
+	void applyRejoinSnapshot(Int packetRouterSlot, UnsignedInt connectedMask);	///< on the rejoiner: who is still in the game, who routes
+	void clearStaleFrames(UnsignedInt fromFrame, UnsignedInt toFrame);					///< forget remote frame data for [fromFrame, toFrame)
+	void sendDisconnectKeepAlive();																					///< keep the others from timing us out while we catch up
+	UnsignedInt getConnectedMask();																					///< slots in the game, local slot included
+
 	void resendPendingCommands();																			///< Resend the pending commands to the packet router.
 
 	void setFrameGrouping(time_t frameGrouping);				///< Set the number of frames that are grouped together into packets.

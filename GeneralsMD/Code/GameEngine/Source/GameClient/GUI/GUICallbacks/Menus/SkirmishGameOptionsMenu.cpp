@@ -29,6 +29,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/WarpzoneServices.h"
 
 
 #include "Common/BattleHonors.h"
@@ -38,11 +39,14 @@
 #include "Common/QuotedPrintable.h"
 #include "Common/RandomValue.h"
 #include "Common/SkirmishBattleHonors.h"
+#include "Common/BotElo.h"
+#include "Common/WarpzoneVanilla.h"
 #include "Common/SkirmishPreferences.h"
 #include "Common/OptionPreferences.h"
 #include "GameLogic/GameLogic.h"
 #include "GameClient/AnimateWindowManager.h"
 #include "GameClient/ClientInstance.h"
+#include "Common/WarpzoneSplit.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/Shell.h"
@@ -180,7 +184,7 @@ SkirmishPreferences::~SkirmishPreferences()
 
 Bool SkirmishPreferences::loadFromIniFile()
 {
-	if (rts::ClientInstance::getInstanceId() > 1u)
+	if (WarpzoneSplit::sharedUserDir(rts::ClientInstance::getInstanceId()))
 	{
 		AsciiString fname;
 		fname.format("Skirmish_Instance%.2u.ini", rts::ClientInstance::getInstanceId());
@@ -463,6 +467,7 @@ void reallyDoStart()
 
   TheWritableGlobalData->m_mapName = TheSkirmishGameInfo->getMap();
   TheSkirmishGameInfo->startGame(0);
+  Warpzone::onSkirmishStarted();
 
 		Bool isSkirmish = TRUE;
 	const MapMetaData *md = TheMapCache->findMap(TheSkirmishGameInfo->getMap());
@@ -1052,6 +1057,16 @@ static void handleLimitSuperweaponsClick()
 //-------------------------------------------------------------------------------------------------
 /** Initialize the Gadgets Options Menu */
 //-------------------------------------------------------------------------------------------------
+// Warpzone: the AI levels carry their Elo from the headless bot ladder (Common/BotElo.h)
+static UnicodeString aiLevelLabel(const char *label, SlotState state)
+{
+	UnicodeString text;
+	if (WarpzoneVanilla::active())
+		return TheGameText->fetch(label);
+	text.format(L"%s (%d)", TheGameText->fetch(label).str(), botEloForSlotState(state));
+	return text;
+}
+
 void InitSkirmishGameGadgets()
 {
 	//Initialize the gadget IDs
@@ -1122,11 +1137,11 @@ void InitSkirmishGameGadgets()
       GadgetComboBoxSetItemData(comboBoxPlayer[i], 0, (void *)SLOT_OPEN);
 			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:Closed"),white);  // leave this first
       GadgetComboBoxSetItemData(comboBoxPlayer[i], 1, (void *)SLOT_CLOSED);
-			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:EasyAI"),white);
+			GadgetComboBoxAddEntry(comboBoxPlayer[i],aiLevelLabel("GUI:EasyAI", SLOT_EASY_AI),white);
       GadgetComboBoxSetItemData(comboBoxPlayer[i], 2, (void *)SLOT_EASY_AI);
-			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:MediumAI"),white);
+			GadgetComboBoxAddEntry(comboBoxPlayer[i],aiLevelLabel("GUI:MediumAI", SLOT_MED_AI),white);
       GadgetComboBoxSetItemData(comboBoxPlayer[i], 3, (void *)SLOT_MED_AI);
-			GadgetComboBoxAddEntry(comboBoxPlayer[i],TheGameText->fetch("GUI:HardAI"),white);
+			GadgetComboBoxAddEntry(comboBoxPlayer[i],aiLevelLabel("GUI:HardAI", SLOT_BRUTAL_AI),white);
       GadgetComboBoxSetItemData(comboBoxPlayer[i], 4, (void *)SLOT_BRUTAL_AI);
 			GadgetComboBoxSetSelectedPos(comboBoxPlayer[i],0);
 
@@ -1501,6 +1516,13 @@ void SkirmishGameOptionsMenuUpdate( WindowLayout * layout, void *userData)
 		stillNeedsToSetOptions = FALSE;
 	}
 
+	// Warpzone warp mode: start with the last settings at once
+	if (!justEntered && !buttonPushed && !TheGameLogic->isLoadingMap() && Warpzone::takeAutoStartSkirmish())
+	{
+		buttonPushed = TRUE;
+		startPressed();
+	}
+
 	if(TheShell->isAnimFinished() && TheTransitionHandler->isFinished())
 			TheShell->shutdownComplete( layout );
 }
@@ -1797,6 +1819,26 @@ void populateSkirmishBattleHonors()
 	Int honors = stats.getHonors();
 
 	UnicodeString uStr;
+	// Warpzone: the player's skirmish Elo (Common/BotElo.h) in the title bar
+	GameWindow *titleWindow = TheWindowManager->winGetWindowFromId( nullptr, NAMEKEY("SkirmishGameOptionsMenu.wnd:StaticTextTitle") );
+	if (titleWindow && !WarpzoneVanilla::active())
+	{
+		static UnicodeString s_title;
+		if (s_title.isEmpty())
+			s_title = GadgetStaticTextGetText(titleWindow);
+		// the stock title box only fits "SKIRMISH": widen it to half the panel
+		Int w, h, pw, ph;
+		titleWindow->winGetSize(&w, &h);
+		GameWindow *panel = titleWindow->winGetParent();
+		if (panel)
+		{
+			panel->winGetSize(&pw, &ph);
+			if (w < pw / 2)
+				titleWindow->winSetSize(pw / 2, h);
+		}
+		uStr.format(L"%s      Elo %d", s_title.str(), stats.getRating());
+		GadgetStaticTextSetText(titleWindow, uStr);
+	}
 	GameWindow *streakWindow = TheWindowManager->winGetWindowFromId( nullptr, NAMEKEY("SkirmishGameOptionsMenu.wnd:StaticTextStreakValue") );
 	if (streakWindow)
 	{

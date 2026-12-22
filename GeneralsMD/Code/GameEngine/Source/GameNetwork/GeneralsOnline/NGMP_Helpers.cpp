@@ -10,7 +10,18 @@
 #include <cstdlib>
 #include <algorithm>
 #include <random>
-#include <format>
+#include <sstream>
+#include <cstdio>
+#include <cinttypes>
+
+// Warpzone: string concatenation instead of std::format, so the engine also
+// builds with GCC 12 (Debian 12's libstdc++ has no <format>).
+template<typename... Args> static std::string ngmpConcat(const Args&... args)
+{
+    std::ostringstream out;
+    (out << ... << args);
+    return out.str();
+}
 #include <string>
 
 #ifdef min
@@ -71,7 +82,7 @@ std::string GetClientVersion() {
 }
 
 std::string GetUserAgent() {
-    return std::format("GeneralsX/{} ({})", GetClientVersion(), NGMP_CLIENT_ID);
+    return ngmpConcat("GeneralsX/", GetClientVersion(), " (", NGMP_CLIENT_ID, ")");
 }
 
 bool IsSSLEnabled() {
@@ -309,16 +320,16 @@ void FetchMOTD() {
 }
 
 std::string GetAPIEndpoint(const char* szEndpoint) {
-    return std::format("{}/env/{}/contract/" NGMP_CONTRACT_VERSION "/{}",
-        GetServerRESTEndpoint(), GetServerEnv(), szEndpoint);
+    return ngmpConcat(GetServerRESTEndpoint(), "/env/", GetServerEnv(),
+        "/contract/" NGMP_CONTRACT_VERSION "/", szEndpoint);
 }
 
 std::string GetBrowserLoginURL(const std::string& gamecode) {
-    return std::format("{}/login/?gamecode={}&v={}", GetWebPortalURL(), gamecode, GetClientVersion());
+    return ngmpConcat(GetWebPortalURL(), "/login/?gamecode=", gamecode, "&v=", GetClientVersion());
 }
 
 std::string GetMatchViewURL(uint64_t matchId) {
-    return std::format("{}/viewmatch?match={}", GetWebPortalURL(), matchId);
+    return ngmpConcat(GetWebPortalURL(), "/viewmatch?match=", matchId);
 }
 
 // GeneralsX @bugfix fbraz3 03/09/2026 Generate UUIDv4 fallback gamecode using OS entropy with CSPRNG validation
@@ -363,12 +374,14 @@ std::string GenerateGamecode() {
     // Set variant to RFC 4122 (10xx): clk_seq_hi_res [bits 6-7] = 10b
     part2 = (part2 & 0x3FFFFFFFFFFFFFFFULL) | 0x8000000000000000ULL;
 
-    return std::format("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+    char uuid[40];
+    snprintf(uuid, sizeof(uuid), "%08" PRIx32 "-%04" PRIx16 "-%04" PRIx16 "-%04" PRIx16 "-%012" PRIx64,
         static_cast<uint32_t>(part1 >> 32),
         static_cast<uint16_t>((part1 >> 16) & 0xFFFF),
         static_cast<uint16_t>(part1 & 0xFFFF),
         static_cast<uint16_t>(part2 >> 48),
         static_cast<uint64_t>(part2 & 0xFFFFFFFFFFFFULL));
+    return std::string(uuid);
 }
 
 std::string UnicodeToUTF8(const UnicodeString& ustr) {

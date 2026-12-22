@@ -76,6 +76,7 @@ public:
 
 	virtual void loseFocus() override;
 	virtual void regainFocus() override;
+	virtual void warpOsPointer( Int x, Int y ) override;	///< Warpzone: gamepad cursor
 
 	/// add an event from a win32 window procedure
 	void addWin32Event( UINT msg, WPARAM wParam, LPARAM lParam, DWORD time );

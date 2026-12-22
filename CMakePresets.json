@@ -304,6 +304,39 @@
                 "SAGE_USE_MINIAUDIO": "ON"
             },
             "description": "Linux build with MiniAudio audio backend."
+        },
+        {
+            "name": "android-arm64",
+            "displayName": "Android arm64-v8a (DXVK/Vulkan + SDL3 + MiniAudio)",
+            "inherits": "default-vcpkg",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "description": "Warpzone Android build after fadi-labib/Generals-Android: libmain.so for SDL3's SDLActivity, DXVK cross-built with meson, MiniAudio (AAudio/OpenSL). Needs ANDROID_NDK_HOME (r27). c++_shared so libmain and DXVK share one libc++.",
+            "cacheVariables": {
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "VCPKG_TARGET_TRIPLET": "arm64-android",
+                "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/cmake/triplets",
+                "VCPKG_CHAINLOAD_TOOLCHAIN_FILE": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
+                "ANDROID_ABI": "arm64-v8a",
+                "ANDROID_PLATFORM": "android-29",
+                "ANDROID_STL": "c++_shared",
+                "SAGE_USE_DX8": "OFF",
+                "SAGE_USE_SDL3": "ON",
+                "SAGE_USE_OPENAL": "OFF",
+                "SAGE_USE_MINIAUDIO": "ON",
+                "SAGE_USE_GLM": "ON",
+                "SAGE_UPDATE_CHECK": "OFF",
+                "RTS_CRASHDUMP_ENABLE": "OFF",
+                "RTS_BUILD_OPTION_FFMPEG": "ON",
+                "RTS_BUILD_GENERALS": "OFF",
+                "RTS_BUILD_CORE_TOOLS": "OFF",
+                "RTS_BUILD_ZEROHOUR_TOOLS": "OFF",
+                "RTS_BUILD_ZEROHOUR_EXTRAS": "OFF"
+            },
+            "environment": {
+                "PKG_CONFIG_PATH": "${sourceDir}/build/android-arm64/vcpkg_installed/arm64-android/lib/pkgconfig"
+            }
         }
     ],
     "buildPresets": [

@@ -38,11 +38,13 @@
 //-----------------------------------------------------------------------------
 #include "Common/UserPreferences.h"
 #include "Common/SkirmishBattleHonors.h"
+#include "Common/BotRatings.h"
 #include "Common/Player.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/QuotedPrintable.h"
 #include "Common/MultiplayerSettings.h"
 #include "GameClient/ClientInstance.h"
+#include "Common/WarpzoneSplit.h"
 #include "GameClient/MapUtil.h"
 
 //-----------------------------------------------------------------------------
@@ -89,7 +91,7 @@ SkirmishBattleHonors::~SkirmishBattleHonors()
 
 Bool SkirmishBattleHonors::loadFromIniFile()
 {
-	if (rts::ClientInstance::getInstanceId() > 1u)
+	if (WarpzoneSplit::sharedUserDir(rts::ClientInstance::getInstanceId()))
 	{
 		AsciiString fname;
 		fname.format("SkirmishStats_Instance%.2u.ini", rts::ClientInstance::getInstanceId());
@@ -117,6 +119,27 @@ void SkirmishBattleHonors::setLosses(Int val)
 Int SkirmishBattleHonors::getLosses() const
 {
 	return getInt("Losses", 0);
+}
+
+// Warpzone: skirmish Elo, starting at the Easy Army's rating
+void SkirmishBattleHonors::setRating(Int val)
+{
+	setInt("WarpzoneElo", val);
+}
+
+Int SkirmishBattleHonors::getRating() const
+{
+	return getInt("WarpzoneElo", BOT_ELO_EASY);
+}
+
+void SkirmishBattleHonors::setRatedGames(Int val)
+{
+	setInt("WarpzoneEloGames", val);
+}
+
+Int SkirmishBattleHonors::getRatedGames() const
+{
+	return getInt("WarpzoneEloGames", 0);
 }
 
 void SkirmishBattleHonors::setWinStreak(Int val)

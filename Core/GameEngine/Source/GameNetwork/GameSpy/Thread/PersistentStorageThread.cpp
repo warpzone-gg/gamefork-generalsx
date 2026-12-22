@@ -1076,7 +1076,7 @@ void PSThreadClass::Thread_Function()
 
 	if (IsStatsConnected())
 		CloseStatsConnection();
-#if defined(_UNIX) && !defined(__APPLE__)
+#if defined(_UNIX) && !defined(__APPLE__) && !defined(__ANDROID__)
 	} catch ( abi::__forced_unwind& ) {
 		throw;
 #endif

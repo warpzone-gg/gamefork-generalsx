@@ -27,6 +27,9 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 #include "Win32Device/Common/Win32LANInterface.h"
+#include "GameClient/ClientInstance.h"
+#include "GameNetwork/WarpzoneNet.h"
+#include <stdlib.h>
 
 // GeneralsX @feature Mr. Meesseeks 17/09/2026 Windows fallback implementation of LAN interface device operations.
 // Preserves existing Windows behavior (IPEnumeration relies on gethostname/gethostbyname, LANAPI falls back to m_broadcastAddr).
@@ -88,15 +91,49 @@ Int LANInterfaceDevice::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddr
 
 Int LANInterfaceDevice::getSubnetBroadcastAddresses(UnsignedInt localIP, UnsignedInt *outAddrs, Int maxAddrs)
 {
+	// Warpzone: online, the "LAN" is the Warpzone room
+	if (WarpzoneNet::online())
+	{
+		if (maxAddrs < 1)
+			return 0;
+		outAddrs[0] = 0xFFFFFFFFu;
+		return 1;
+	}
+	// Warpzone: multi client instances on one machine (CNC_INSTANCE=N) talk over 127.0.0.1-8,
+	// like the POSIX build, so a Windows build under Wine meets Linux instances in the LAN lobby.
+	if (multiInstanceLoopbackIP() != 0)
+	{
+		Int count = 0;
+		for (UnsignedInt n = 1; n <= 8 && count < maxAddrs; ++n)
+			outAddrs[count++] = (127u << 24) | n;
+		return count;
+	}
 	return Win32LANInterface::getSubnetBroadcastAddresses(localIP, outAddrs, maxAddrs);
 }
 
 Bool LANInterfaceDevice::isLocalHostAddress(UnsignedInt ip)
 {
+	if (WarpzoneNet::online())
+		return ip != 0 && ip == WarpzoneNet::localIP();
+	const UnsignedInt own = multiInstanceLoopbackIP();
+	if (own != 0 && (ip >> 24) == 127)
+		return ip == own;
 	return Win32LANInterface::isLocalHostAddress(ip);
 }
 
 Bool LANInterfaceDevice::isRealLocalInterfaceAddress(UnsignedInt ip)
 {
+	if (WarpzoneNet::online())
+		return FALSE;
 	return Win32LANInterface::isRealLocalInterfaceAddress(ip);
+}
+
+// Warpzone: the loopback multi instance LAN mode (CNC_INSTANCE=N -> 127.0.0.N), as on POSIX;
+// only with CNC_INSTANCE (RTS_MULTI_INSTANCE debug builds keep the stock behaviour).
+UnsignedInt LANInterfaceDevice::multiInstanceLoopbackIP()
+{
+	static const bool fromEnv = getenv("CNC_INSTANCE") != nullptr;
+	if (!fromEnv || !rts::ClientInstance::isMultiInstance())
+		return 0;
+	return (127u << 24) | (rts::ClientInstance::getInstanceId() & 0xFFFFFFu);
 }

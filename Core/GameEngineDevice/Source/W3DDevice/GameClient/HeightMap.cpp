@@ -90,6 +90,7 @@
 #include "W3DDevice/GameClient/W3DCustomScene.h"
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
+#include "Common/WarpzonePerf.h"
 
 
 #define no_OPTIMIZED_HEIGHTMAP_LIGHTING	01
@@ -1697,7 +1698,6 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 		// the projected ray has the same origin as the camera
 		rayLocation = camera_location;
 		// determine the location of the screen coordinate in camera-model space
-		const ViewportClass &viewport = camera->Get_Viewport();
 		Int i, j, minHt;
 
 		Real intersectionZ;
@@ -1713,8 +1713,6 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 
 		Vector2 min,max;
 		camera->Get_View_Plane(min,max);
-		float xscale = (max.X - min.X);
-		float yscale = (max.Y - min.Y);
 
 		float zmod = -1.0; // Scene->vpd; // Note: view plane distance is now always 1.0 from the camera
 		float minX = 200000;
@@ -1723,8 +1721,11 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 		float maxY = -minY;
 		for (i=0; i<2; i++) {
 			for (j=0; j<2; j++) {
-				float xmod = (-i + 0.5 + viewport.Min.X) * zmod * xscale;// / aspect;
-				float ymod = (j - 0.5 - viewport.Min.Y) * zmod * yscale;// * aspect;
+				// GeneralsX @bugfix ClaudeCode 22/11/2026 Use the actual view plane corners. The old math assumed
+				// a view plane centred on the view axis, which no longer holds when the view extends below the
+				// framed area (off-centre projection used beside the centred control bar on ultrawide displays).
+				float xmod = (i == 0) ? min.X : max.X;
+				float ymod = (j == 0) ? min.Y : max.Y;
 
 				// transform the screen coordinates by the camera's matrix into world coordinates.
 				float x = zmod * camera_matrix[0][2] + xmod * camera_matrix[0][0] + ymod * camera_matrix[0][1];
@@ -2039,6 +2040,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 	}
 
 	Int pass;
+	WarpzonePerf::Scope wzPerfPasses(WZ_PERF_ID("t.tiles"));
 	// GeneralsX @bugfix fbraz3 08/10/2026 A water mirror leaves the ground out (Reforged pattern)
  	for (pass=0; pass<devicePasses && !ShaderClass::Is_Backface_Culling_Inverted(); pass++) {
 #ifdef TIMING_TESTS
@@ -2081,6 +2083,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 			}
 	}
 
+	wzPerfPasses.stop();
 	if (!doMultiPassWireFrame)
 	{
 		if (pass)	//shader was applied at least once?
@@ -2090,11 +2093,16 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		if (!ShaderClass::Is_Backface_Culling_Inverted())
 		{
 			//Draw feathered shorelines
+			{ WZ_PERF("t.shore");
 			renderShoreLines(&rinfo.Camera);
+			}
 
 			//Do additional pass over any tiles that have 3 textures blended together.
 			if (TheGlobalData->m_use3WayTerrainBlends)
+			{
+				WZ_PERF("t.blend3");
 				renderExtraBlendTiles();
+			}
 		}
 
 		Int yCoordMin = m_map->getDrawOrgY();
@@ -2112,12 +2120,14 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 			if (Scene) {
 				RTS3DScene *pMyScene = (RTS3DScene *)Scene;
 				RefRenderObjListIterator pDynamicLightsIterator(pMyScene->getDynamicLights());
+				WZ_PERF("t.roads");
 				m_roadBuffer->drawRoads(&rinfo.Camera, doCloud?m_stageTwoTexture:nullptr, TheGlobalData->m_useLightMap?m_stageThreeTexture:nullptr,
 					m_disableTextures,xCoordMin-m_map->getBorderSizeInline(), xCoordMax-m_map->getBorderSizeInline(), yCoordMin-m_map->getBorderSizeInline(), yCoordMax-m_map->getBorderSizeInline(), &pDynamicLightsIterator);
 			}
 		}
 	#endif
 	if (m_propBuffer) {
+		WZ_PERF("t.props");
 		m_propBuffer->drawProps(rinfo);
 	}
 		DX8Wrapper::Set_Texture(0,nullptr);
@@ -2126,6 +2136,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 
 		// GeneralsX @bugfix fbraz3 08/10/2026 Skip scorches during reflection pass (inverted culling)
 		if (!ShaderClass::Is_Backface_Culling_Inverted()) {
+			WZ_PERF("t.scorches");
 			drawScorches();
 		}
 
@@ -2135,15 +2146,21 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		ShaderClass::Invalidate();
 		DX8Wrapper::Apply_Render_State_Changes();
 
+		{ WZ_PERF("t.bridges");
 		m_bridgeBuffer->drawBridges(&rinfo.Camera, m_disableTextures, doCloud?m_stageTwoTexture:nullptr);
+		}
 
 		// GeneralsX @bugfix fbraz3 08/10/2026 Skip terrain tracks during reflection pass (inverted culling)
 		if (TheTerrainTracksRenderObjClassSystem && !ShaderClass::Is_Backface_Culling_Inverted())
+		{
+			WZ_PERF("t.tracks");
 			TheTerrainTracksRenderObjClassSystem->flush();
+		}
 
 		// The water a reflection lands on is shrouded already; avoid double shroud in mirror
 		if (m_shroud && rinfo.Additional_Pass_Count() && !ShaderClass::Is_Backface_Culling_Inverted())
 		{
+			WZ_PERF("t.shroud");
 			rinfo.Peek_Additional_Pass(0)->Install_Materials();
 			renderTerrainPass(&rinfo.Camera);
 			rinfo.Peek_Additional_Pass(0)->UnInstall_Materials();
@@ -2159,7 +2176,10 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 	  m_waypointBuffer->drawWaypoints(rinfo);
 
 	if (!ShaderClass::Is_Backface_Culling_Inverted())
+	{
+		WZ_PERF("t.bibs");
 		m_bibBuffer->renderBibs();
+	}
 
 	// We do some custom blending, so tell the shader class to reset everything.
 	DX8Wrapper::Set_Texture(0,nullptr);

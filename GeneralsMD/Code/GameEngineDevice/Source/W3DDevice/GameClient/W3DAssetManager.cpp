@@ -68,6 +68,7 @@
 #include "Common/PerfTimer.h"
 #include "Common/GlobalData.h"
 #include "Common/GameCommon.h"
+#include "Common/WarpzonePerf.h"
 
 
 //---------------------------------------------------------------------
@@ -1000,7 +1001,11 @@ bool W3DAssetManager::Load_3D_Assets( const char * filename )
 		return TRUE;	//this file has already been loaded.
 	}
 
-	bool result = WW3DAssetManager::Load_3D_Assets(filename);
+	bool result;
+	{
+		WZ_PERF("load.w3d");
+		result = WW3DAssetManager::Load_3D_Assets(filename);
+	}
 
 #if defined(RTS_DEBUG)
 	if (result && TheGlobalData->m_preloadReport)

@@ -43,6 +43,7 @@ struct PlayingAudio
 {
 	ma_sound* m_sound;
 	ma_audio_buffer* m_audioBuffer;
+	void* m_ownedPcm;	// Warpzone: decoded data the buffer plays without a copy (long files), freed with it
 	PlayingAudioType m_type;
 	RefCountPtr<DynamicAudioEventRTS> m_audioEventRTS;
 	Bool m_requestStop;
@@ -53,6 +54,7 @@ struct PlayingAudio
 	PlayingAudio() :
 		m_sound(NULL),
 		m_audioBuffer(NULL),
+		m_ownedPcm(NULL),
 		m_type(PAT_INVALID),
 		m_audioEventRTS(NULL),
 		m_requestStop(false),

@@ -41,6 +41,7 @@ XferLoad::XferLoad()
 
 	m_xferMode = XFER_LOAD;
 	m_fileFP = nullptr;
+	m_wideUnit = 0;
 
 }
 
@@ -228,8 +229,38 @@ void XferLoad::xferUnicodeString( UnicodeString *unicodeStringData )
 	const Int MAX_XFER_LOAD_STRING_BUFFER = 1024;
 	static WideChar buffer[ MAX_XFER_LOAD_STRING_BUFFER ];
 
+#ifdef _WIN32
 	if( len > 0 )
 		xferUser( buffer, sizeof( WideChar ) * len );
+#else
+	// Warpzone: the file holds UTF-16 (portable between Linux and Windows saves), or the
+	// 4-byte wchar_t of older Linux builds: their high halves are all zero, which real
+	// UTF-16 text (every other character a NUL) never is. Decided once per file.
+	if( len > 0 )
+	{
+		static UnsignedShort units[ MAX_XFER_LOAD_STRING_BUFFER * 2 ];
+		xferUser( units, 2 * len );
+		if( m_wideUnit == 0 && len >= 2 )
+		{
+			Bool oddZero = TRUE;
+			for( Int i = 1; i < len; i += 2 )
+				if( units[ i ] != 0 )
+					oddZero = FALSE;
+			m_wideUnit = oddZero ? 4 : 2;
+		}
+		if( m_wideUnit == 4 )
+		{
+			xferUser( units + len, 2 * len );	// the rest of the 4-byte characters
+			for( Int i = 0; i < len; ++i )
+				buffer[ i ] = (WideChar)( units[ 2 * i ] | ( (UnsignedInt)units[ 2 * i + 1 ] << 16 ) );
+		}
+		else
+		{
+			for( Int i = 0; i < len; ++i )
+				buffer[ i ] = (WideChar)units[ i ];
+		}
+	}
+#endif
 	buffer[ len ] = 0;  // terminate
 
 	// save into unicode string

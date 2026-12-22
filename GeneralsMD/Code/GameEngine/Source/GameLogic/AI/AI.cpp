@@ -27,6 +27,7 @@
 // Author: Michael S. Booth, November 2000
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/WarpzonePerf.h"
 #include "Common/CRCDebug.h"
 #include "Common/GameState.h"
 #include "Common/PerfTimer.h"
@@ -356,10 +357,14 @@ void AI::reset()
 void AI::update()
 {
 	// Do pathfinding.
-	m_pathfinder->processPathfindQueue();
+	{
+		WZ_PERF("ai.path");
+		m_pathfinder->processPathfindQueue();
+	}
 
 	// run player updates
 	{
+		WZ_PERF("ai.players");
 		ThePlayerList->UPDATE();
 	}
 

@@ -34,6 +34,13 @@
 /* Reference:  https://github.com/feliwir/CnC_Generals_Zero_Hour            */
 /*---------------------------------------------------------------------------*/
 
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include "Lib/BaseType.h"
 #define MINIAUDIO_IMPLEMENTATION
 #include "MiniAudioDevice/MiniAudioManager.h"
@@ -67,6 +74,8 @@
 
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavformat/avio.h>
 }
 
 #ifdef _INTERNAL
@@ -342,6 +351,275 @@ void MiniAudioManager::stopAllAmbientsBy(Drawable *draw)
 }
 
 //-------------------------------------------------------------------------------------------------
+// Warpzone: decoded PCM of recently played files (least recently used out first), decoded on a
+// worker thread when a play request first needs it. Decoding every shot, explosion and unit reply
+// again on the main thread cost 45-65 ms frames on a phone (Galaxy A51, 2026-11-29). The worker only
+// sees plain memory: the game's file system and allocators stay on the main thread.
+namespace {
+struct DecodedSound
+{
+	std::vector<uint8_t> pcm;
+	int sampleRate = 0;
+	int channels = 0;
+	int bytesPerSample = 0;
+	UnsignedInt lastUse = 0;
+};
+const size_t DECODED_CACHE_BYTES = 64u << 20;	// whole cache
+const size_t DECODED_CACHE_FILE_BYTES = 8u << 20;	// longer files (music) are kept for one play only
+std::unordered_map<std::string, DecodedSound> s_decoded;
+std::unordered_map<std::string, DecodedSound> s_oneShot;	// decoded, too big for the cache
+size_t s_decodedBytes = 0;
+UnsignedInt s_decodedUse = 0;
+DecodedSound s_uncached;
+
+struct MemoryReader
+{
+	const std::vector<uint8_t> *data;
+	size_t pos;
+};
+
+int memoryRead(void *opaque, uint8_t *buf, int size)
+{
+	MemoryReader *r = static_cast<MemoryReader *>(opaque);
+	const size_t left = r->data->size() - r->pos;
+	if (left == 0)
+		return AVERROR_EOF;
+	const size_t n = left < (size_t)size ? left : (size_t)size;
+	memcpy(buf, r->data->data() + r->pos, n);
+	r->pos += n;
+	return (int)n;
+}
+
+int64_t memorySeek(void *opaque, int64_t offset, int whence)
+{
+	MemoryReader *r = static_cast<MemoryReader *>(opaque);
+	const int64_t size = (int64_t)r->data->size();
+	int64_t to;
+	switch (whence & ~AVSEEK_FORCE) {
+	case AVSEEK_SIZE: return size;
+	case SEEK_SET: to = offset; break;
+	case SEEK_CUR: to = (int64_t)r->pos + offset; break;
+	case SEEK_END: to = size + offset; break;
+	default: return -1;
+	}
+	if (to < 0 || to > size)
+		return -1;
+	r->pos = (size_t)to;
+	return to;
+}
+
+// Decodes the first audio stream of a file held in memory into interleaved PCM. Any thread.
+bool decodePcm(const std::vector<uint8_t> &file, DecodedSound &out)
+{
+	MemoryReader reader = { &file, 0 };
+	AVFormatContext *fmt = avformat_alloc_context();
+	uint8_t *ioBuffer = static_cast<uint8_t *>(av_malloc(0x10000));
+	AVIOContext *io = (fmt && ioBuffer) ? avio_alloc_context(ioBuffer, 0x10000, 0, &reader, &memoryRead, nullptr, &memorySeek) : nullptr;
+	if (!io) {
+		av_free(ioBuffer);
+		avformat_free_context(fmt);
+		return false;
+	}
+	fmt->pb = io;
+	fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+	AVCodecContext *codec = nullptr;
+	AVPacket *packet = av_packet_alloc();
+	AVFrame *frame = av_frame_alloc();
+	int stream = -1;
+	bool ok = avformat_open_input(&fmt, nullptr, nullptr, nullptr) >= 0 && avformat_find_stream_info(fmt, nullptr) >= 0;
+	if (ok) {
+		stream = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+		const AVCodec *decoder = stream >= 0 ? avcodec_find_decoder(fmt->streams[stream]->codecpar->codec_id) : nullptr;
+		codec = decoder ? avcodec_alloc_context3(decoder) : nullptr;
+		ok = codec && packet && frame && avcodec_parameters_to_context(codec, fmt->streams[stream]->codecpar) >= 0
+			&& avcodec_open2(codec, decoder, nullptr) >= 0;
+	}
+	auto takeFrames = [&]() {
+		while (avcodec_receive_frame(codec, frame) >= 0) {
+			const AVSampleFormat sf = static_cast<AVSampleFormat>(frame->format);
+			out.sampleRate = frame->sample_rate;
+			out.channels = frame->ch_layout.nb_channels;
+			out.bytesPerSample = av_get_bytes_per_sample(sf);
+			const int frameSize = av_samples_get_buffer_size(NULL, out.channels, frame->nb_samples, sf, 1);
+			if (frameSize <= 0)
+				continue;
+			const size_t at = out.pcm.size();
+			out.pcm.resize(at + frameSize);
+			uint8_t *dst = out.pcm.data() + at;
+			if (av_sample_fmt_is_planar(sf)) {
+				// Interleave planar audio
+				const int bps = out.bytesPerSample;
+				for (int i = 0; i < frame->nb_samples; i++) {
+					for (int c = 0; c < out.channels; c++) {
+						memcpy(dst, frame->data[c] + i * bps, bps);
+						dst += bps;
+					}
+				}
+			} else {
+				memcpy(dst, frame->data[0], frameSize);
+			}
+		}
+	};
+	while (ok && av_read_frame(fmt, packet) >= 0) {
+		if (packet->stream_index == stream && avcodec_send_packet(codec, packet) >= 0)
+			takeFrames();
+		av_packet_unref(packet);
+	}
+	if (ok && avcodec_send_packet(codec, nullptr) >= 0)
+		takeFrames();
+	av_frame_free(&frame);
+	av_packet_free(&packet);
+	avcodec_free_context(&codec);
+	avformat_close_input(&fmt);
+	if (io) {
+		av_freep(&io->buffer);
+		avio_context_free(&io);
+	}
+	return !out.pcm.empty() && out.sampleRate != 0 && out.bytesPerSample != 0;
+}
+
+// The whole file, read on the main thread
+bool readSoundFile(const AsciiString &fileName, std::vector<uint8_t> &bytes)
+{
+	File *file = TheFileSystem->openFile(fileName.str());
+	if (!file) {
+		DEBUG_LOG(("MiniAudio: Failed to open file: %s\n", fileName.str()));
+		return false;
+	}
+	const Int size = file->size();
+	bytes.resize(size > 0 ? size : 0);
+	const bool ok = size > 0 && file->read(bytes.data(), size) == size;
+	file->close();
+	return ok;
+}
+
+const DecodedSound *storeDecoded(const std::string &key, DecodedSound &&out)
+{
+	if (out.pcm.size() > DECODED_CACHE_FILE_BYTES) {
+		DecodedSound &stored = s_oneShot[key];
+		stored = std::move(out);
+		return &stored;
+	}
+	while (s_decodedBytes + out.pcm.size() > DECODED_CACHE_BYTES && !s_decoded.empty()) {
+		std::unordered_map<std::string, DecodedSound>::iterator oldest = s_decoded.begin();
+		for (std::unordered_map<std::string, DecodedSound>::iterator it = s_decoded.begin(); it != s_decoded.end(); ++it)
+			if (it->second.lastUse < oldest->second.lastUse)
+				oldest = it;
+		s_decodedBytes -= oldest->second.pcm.size();
+		s_decoded.erase(oldest);
+	}
+	out.lastUse = ++s_decodedUse;
+	s_decodedBytes += out.pcm.size();
+	DecodedSound &stored = s_decoded[key];
+	stored = std::move(out);
+	return &stored;
+}
+
+// The worker: files in, decoded sounds out
+struct DecodeJob
+{
+	std::string key;
+	std::vector<uint8_t> bytes;
+	DecodedSound result;
+	bool ok = false;
+};
+std::mutex s_jobMutex;
+std::condition_variable s_jobSignal;
+std::deque<DecodeJob> s_jobs, s_done;
+std::unordered_set<std::string> s_inFlight, s_failed;
+bool s_workerStarted = false;
+
+void decodeWorker()
+{
+	for (;;) {
+		DecodeJob job;
+		{
+			std::unique_lock<std::mutex> lock(s_jobMutex);
+			s_jobSignal.wait(lock, [] { return !s_jobs.empty(); });
+			job = std::move(s_jobs.front());
+			s_jobs.pop_front();
+		}
+		job.ok = decodePcm(job.bytes, job.result);
+		job.bytes.clear();
+		job.bytes.shrink_to_fit();
+		std::lock_guard<std::mutex> lock(s_jobMutex);
+		s_done.push_back(std::move(job));
+	}
+}
+
+// Main thread, once per audio update: finished decodes into the cache
+void collectDecoded()
+{
+	std::deque<DecodeJob> done;
+	{
+		std::lock_guard<std::mutex> lock(s_jobMutex);
+		done.swap(s_done);
+	}
+	for (DecodeJob &job : done) {
+		s_inFlight.erase(job.key);
+		if (job.ok)
+			storeDecoded(job.key, std::move(job.result));
+		else
+			s_failed.insert(job.key);
+	}
+}
+
+// Main thread: true when a play of this file can start now (decoded, or it cannot be decoded and the
+// play fails at once); otherwise the file is handed to the worker and the request waits.
+bool soundReady(const AsciiString &fileName)
+{
+	const std::string key(fileName.str());
+	if (s_decoded.count(key) || s_oneShot.count(key) || s_failed.count(key))
+		return true;
+	if (s_inFlight.count(key))
+		return false;
+	DecodeJob job;
+	job.key = key;
+	if (!readSoundFile(fileName, job.bytes))
+		return true;
+	if (!s_workerStarted) {
+		std::thread(decodeWorker).detach();
+		s_workerStarted = true;
+	}
+	s_inFlight.insert(key);
+	std::lock_guard<std::mutex> lock(s_jobMutex);
+	s_jobs.push_back(std::move(job));
+	s_jobSignal.notify_one();
+	return false;
+}
+
+const DecodedSound *decodeSound(const AsciiString &fileName)
+{
+	const std::string key(fileName.str());
+	std::unordered_map<std::string, DecodedSound>::iterator found = s_decoded.find(key);
+	if (found != s_decoded.end()) {
+		found->second.lastUse = ++s_decodedUse;
+		return &found->second;
+	}
+	found = s_oneShot.find(key);
+	if (found != s_oneShot.end()) {
+		s_uncached = std::move(found->second);
+		s_oneShot.erase(found);
+		return &s_uncached;
+	}
+	if (s_failed.count(key))
+		return NULL;
+	// not prepared by the worker (forced plays): decode here
+	std::vector<uint8_t> bytes;
+	DecodedSound out;
+	if (!readSoundFile(fileName, bytes) || !decodePcm(bytes, out)) {
+		DEBUG_LOG(("MiniAudio: No audio data decoded from: %s\n", fileName.str()));
+		return NULL;
+	}
+	if (out.pcm.size() > DECODED_CACHE_FILE_BYTES) {
+		s_uncached = std::move(out);
+		return &s_uncached;
+	}
+	return storeDecoded(key, std::move(out));
+}
+}
+
+//-------------------------------------------------------------------------------------------------
 void MiniAudioManager::playAudioEvent(AudioRequest *req)
 {
 	AudioEventRTS *event = req->m_pendingEvent.Peek();
@@ -401,65 +679,17 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 
 	// Use FFmpeg to decode the file into PCM, then feed to miniaudio.
 	// This avoids miniaudio's built-in decoders which hang on MP3 via VFS.
-	File *file = TheFileSystem->openFile(fileToPlay.str());
-	if (!file) {
-		DEBUG_LOG(("MiniAudio: Failed to open file: %s\n", fileToPlay.str()));
+	// Warpzone: decoded sounds are cached (decodeSound); decoding every shot, explosion and
+	// unit reply again on the main thread cost 45-65 ms frames on a phone (Galaxy A51, 2026-11-29).
+	const DecodedSound *decoded = decodeSound(fileToPlay);
+	if (!decoded) {
 		releasePlayingAudio(audio);
 		return;
 	}
-
-	FFmpegFile *ffmpegFile = NEW FFmpegFile();
-	if (!ffmpegFile->open(file)) {
-		DEBUG_LOG(("MiniAudio: Failed to open FFmpeg file: %s\n", fileToPlay.str()));
-		delete ffmpegFile;
-		releasePlayingAudio(audio);
-		return;
-	}
-
-	// Decode all audio frames into a buffer
-	std::vector<uint8_t> pcmData;
-	int sampleRate = 0;
-	int channels = 0;
-	int bytesPerSample = 0;
-
-	auto onFrame = [&](AVFrame *frame, int stream_idx, int stream_type, void *user_data) {
-		if (stream_type != AVMEDIA_TYPE_AUDIO) return;
-
-		sampleRate = frame->sample_rate;
-		channels = frame->ch_layout.nb_channels;
-		bytesPerSample = av_get_bytes_per_sample(static_cast<AVSampleFormat>(frame->format));
-
-		const int frameSize = av_samples_get_buffer_size(NULL, channels, frame->nb_samples,
-			static_cast<AVSampleFormat>(frame->format), 1);
-		if (frameSize <= 0) return;
-
-		if (av_sample_fmt_is_planar(static_cast<AVSampleFormat>(frame->format))) {
-			// Interleave planar audio
-			for (int s = 0; s < frame->nb_samples; s++) {
-				for (int c = 0; c < channels; c++) {
-					const uint8_t *src = frame->data[c] + s * bytesPerSample;
-					pcmData.insert(pcmData.end(), src, src + bytesPerSample);
-				}
-			}
-		} else {
-			pcmData.insert(pcmData.end(), frame->data[0], frame->data[0] + frameSize);
-		}
-	};
-
-	ffmpegFile->setFrameCallback(onFrame);
-	ffmpegFile->setUserData(NULL);
-
-	while (ffmpegFile->decodePacket()) {}
-
-	// Always delete ffmpegFile after decoding is complete
-	delete ffmpegFile;
-	ffmpegFile = NULL;
-
-	if (pcmData.empty() || sampleRate == 0 || bytesPerSample == 0) {
-		DEBUG_LOG(("MiniAudio: No audio data decoded from: %s\n", fileToPlay.str()));
-		releasePlayingAudio(audio);
-		return;
-	}
+	const std::vector<uint8_t> &pcmData = decoded->pcm;
+	const int sampleRate = decoded->sampleRate;
+	const int channels = decoded->channels;
+	const int bytesPerSample = decoded->bytesPerSample;
 
 	// Map FFmpeg bytes-per-sample to miniaudio format
 	ma_format maFmt = ma_format_unknown;
@@ -475,12 +705,18 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 
 	// Create audio buffer — init_copy copies data into internal storage
 	// so it's safe when pcmData goes out of scope after this function returns.
+	// Warpzone: a long file (music, not cached) hands its data over instead of copying tens of MB.
+	std::vector<uint8_t> *owned = NULL;
+	if (decoded == &s_uncached)
+		owned = new std::vector<uint8_t>(std::move(s_uncached.pcm));
+	const std::vector<uint8_t> &pcm = owned ? *owned : pcmData;
 	ma_audio_buffer *audioBuffer = (ma_audio_buffer *)malloc(sizeof(ma_audio_buffer));
 	ma_audio_buffer_config abConfig = ma_audio_buffer_config_init(maFmt, channels,
-		pcmData.size() / ma_get_bytes_per_frame(maFmt, channels),
-		pcmData.data(), NULL);
+		pcm.size() / ma_get_bytes_per_frame(maFmt, channels),
+		pcm.data(), NULL);
 
-	ma_result result = ma_audio_buffer_init_copy(&abConfig, audioBuffer);
+	ma_result result = owned ? ma_audio_buffer_init(&abConfig, audioBuffer) : ma_audio_buffer_init_copy(&abConfig, audioBuffer);
+	audio->m_ownedPcm = owned;
 	if (result != MA_SUCCESS) {
 		DEBUG_LOG(("MiniAudio: Failed to create audio buffer: %d for '%s'\n", result, fileToPlay.str()));
 		free(audioBuffer);
@@ -661,6 +897,8 @@ void MiniAudioManager::releaseMiniAudioHandles(PlayingAudio *release)
 		free(release->m_audioBuffer);
 		release->m_audioBuffer = NULL;
 	}
+	delete static_cast<std::vector<uint8_t> *>(release->m_ownedPcm);
+	release->m_ownedPcm = NULL;
 	release->m_type = PAT_INVALID;
 }
 
@@ -1250,6 +1488,7 @@ void MiniAudioManager::removeAllDisabledAudio(void)
 //-------------------------------------------------------------------------------------------------
 void MiniAudioManager::processRequestList(void)
 {
+	collectDecoded();
 	for (auto it = m_audioRequests.begin(); it != m_audioRequests.end(); ) {
 		AudioRequest *req = (*it);
 		if (req == NULL) { continue; }
@@ -1258,6 +1497,26 @@ void MiniAudioManager::processRequestList(void)
 			adjustRequest(req);
 			++it;
 			continue;
+		}
+
+		// Warpzone: a play waits (in order) until the worker decoded its file; a stop or pause of
+		// that sound drops the waiting play
+		if (req->m_request == AR_Play && req->m_pendingEvent.Peek()
+			&& !soundReady(req->m_pendingEvent->getFilename())) {
+			++it;
+			continue;
+		}
+		if (req->m_request != AR_Play && req->m_handleToInteractOn) {
+			for (auto w = m_audioRequests.begin(); w != it; ) {
+				AudioRequest *waiting = (*w);
+				if (waiting && waiting->m_request == AR_Play && waiting->m_pendingEvent.Peek()
+					&& waiting->m_pendingEvent->getPlayingHandle() == req->m_handleToInteractOn) {
+					deleteInstance(waiting);
+					w = m_audioRequests.erase(w);
+				}
+				else
+					++w;
+			}
 		}
 
 		if (!req->m_requiresCheckForSample || checkForSample(req))

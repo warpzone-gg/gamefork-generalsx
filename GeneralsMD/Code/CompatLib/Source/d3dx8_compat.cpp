@@ -90,142 +90,42 @@ D3DXLoadSurfaceFromSurface(
 		return D3DERR_INVALIDCALL;
 	}
 
+	// Warpzone: a failed lock leaves pBits undefined; never copy through it.
 	D3DLOCKED_RECT srcRect;
-	pSrcSurface->LockRect(&srcRect, NULL, 0);
+	if (FAILED(pSrcSurface->LockRect(&srcRect, NULL, 0)) || srcRect.pBits == nullptr)
+	{
+		return D3DERR_INVALIDCALL;
+	}
 
 	D3DLOCKED_RECT destRect;
-	pDestSurface->LockRect(&destRect, NULL, 0);
+	if (FAILED(pDestSurface->LockRect(&destRect, NULL, 0)) || destRect.pBits == nullptr)
+	{
+		pSrcSurface->UnlockRect();
+		return D3DERR_INVALIDCALL;
+	}
 
 	// Fast path: No scaling needs to be done if the dimensions are the same
 	if (descDest.Width == descSrc.Width && descDest.Height == descSrc.Height)
 	{
-		// Copy the data directly
-		memcpy(destRect.pBits, srcRect.pBits, srcRect.Pitch * descSrc.Height);
+		// Copy the data row by row (the two pitches may differ); a DXT pitch is per row of 4x4 blocks
+		const bool dxt = descSrc.Format == D3DFMT_DXT1 || descSrc.Format == D3DFMT_DXT2 || descSrc.Format == D3DFMT_DXT3
+			|| descSrc.Format == D3DFMT_DXT4 || descSrc.Format == D3DFMT_DXT5;
+		const UINT rows = dxt ? (descSrc.Height + 3) / 4 : descSrc.Height;
+		const UINT rowBytes = (UINT)(srcRect.Pitch < destRect.Pitch ? srcRect.Pitch : destRect.Pitch);
+		for (UINT y = 0; y < rows; y++)
+		{
+			memcpy((char *)destRect.pBits + y * destRect.Pitch, (const char *)srcRect.pBits + y * srcRect.Pitch, rowBytes);
+		}
 		pDestSurface->UnlockRect();
 		pSrcSurface->UnlockRect();
 		return D3D_OK;
 	}
 
-#ifndef __APPLE__
-	// GeneralsX @bugfix Antigravity 26/06/2026 Linux: GLI lacks support for A4R4G4B4/R5G6B5 formats.
-	// We use manual box filter downsampling for these formats to fix black infantry rendering.
-	if (descDest.Width == descSrc.Width / 2 && descDest.Height == descSrc.Height / 2)
-	{
-		if (descSrc.Format == D3DFMT_A4R4G4B4)
-		{
-			// Box filter for A4R4G4B4: average 2x2 blocks
-			const uint16_t *src = (const uint16_t *)srcRect.pBits;
-			uint16_t *dst = (uint16_t *)destRect.pBits;
-			uint32_t srcPitch16 = srcRect.Pitch / 2;
-			uint32_t dstPitch16 = destRect.Pitch / 2;
-
-			for (uint32_t y = 0; y < descDest.Height; y++)
-			{
-				for (uint32_t x = 0; x < descDest.Width; x++)
-				{
-					uint32_t sx = x * 2;
-					uint32_t sy = y * 2;
-					uint16_t p00 = src[sy * srcPitch16 + sx];
-					uint16_t p10 = src[sy * srcPitch16 + sx + 1];
-					uint16_t p01 = src[(sy + 1) * srcPitch16 + sx];
-					uint16_t p11 = src[(sy + 1) * srcPitch16 + sx + 1];
-
-					// Extract and average each channel (A4 R4 G4 B4)
-					uint32_t a = (((p00 >> 12) & 0x0F) + ((p10 >> 12) & 0x0F) +
-					              ((p01 >> 12) & 0x0F) + ((p11 >> 12) & 0x0F) + 2) >> 2;
-					uint32_t r = (((p00 >> 8) & 0x0F) + ((p10 >> 8) & 0x0F) +
-					              ((p01 >> 8) & 0x0F) + ((p11 >> 8) & 0x0F) + 2) >> 2;
-					uint32_t g = (((p00 >> 4) & 0x0F) + ((p10 >> 4) & 0x0F) +
-					              ((p01 >> 4) & 0x0F) + ((p11 >> 4) & 0x0F) + 2) >> 2;
-					uint32_t b = ((p00 & 0x0F) + (p10 & 0x0F) +
-					              (p01 & 0x0F) + (p11 & 0x0F) + 2) >> 2;
-
-					dst[y * dstPitch16 + x] = (uint16_t)((a << 12) | (r << 8) | (g << 4) | b);
-				}
-			}
-			pDestSurface->UnlockRect();
-			pSrcSurface->UnlockRect();
-			return D3D_OK;
-		}
-		else if (descSrc.Format == D3DFMT_R5G6B5)
-		{
-			// Box filter for R5G6B5: average 2x2 blocks
-			const uint16_t *src = (const uint16_t *)srcRect.pBits;
-			uint16_t *dst = (uint16_t *)destRect.pBits;
-			uint32_t srcPitch16 = srcRect.Pitch / 2;
-			uint32_t dstPitch16 = destRect.Pitch / 2;
-
-			for (uint32_t y = 0; y < descDest.Height; y++)
-			{
-				for (uint32_t x = 0; x < descDest.Width; x++)
-				{
-					uint32_t sx = x * 2;
-					uint32_t sy = y * 2;
-					uint16_t p00 = src[sy * srcPitch16 + sx];
-					uint16_t p10 = src[sy * srcPitch16 + sx + 1];
-					uint16_t p01 = src[(sy + 1) * srcPitch16 + sx];
-					uint16_t p11 = src[(sy + 1) * srcPitch16 + sx + 1];
-
-					// Extract and average each channel (R5 G6 B5)
-					uint32_t r = (((p00 >> 11) & 0x1F) + ((p11 >> 11) & 0x1F) +
-					              ((p01 >> 11) & 0x1F) + ((p10 >> 11) & 0x1F) + 2) >> 2;
-					uint32_t g = (((p00 >> 5) & 0x3F) + ((p11 >> 5) & 0x3F) +
-					              ((p01 >> 5) & 0x3F) + ((p10 >> 5) & 0x3F) + 2) >> 2;
-					uint32_t b = ((p00 & 0x1F) + (p11 & 0x1F) +
-					              (p01 & 0x1F) + (p10 & 0x1F) + 2) >> 2;
-
-					dst[y * dstPitch16 + x] = (uint16_t)((r << 11) | (g << 5) | b);
-				}
-			}
-			pDestSurface->UnlockRect();
-			pSrcSurface->UnlockRect();
-			return D3D_OK;
-		}
-	}
-	// Pick a compatible format
-	gli::format imageFormat = gli::format::FORMAT_RGBA8_UNORM_PACK8;
-
-	assert(descSrc.Format == D3DFMT_A8R8G8B8 || descSrc.Format == D3DFMT_A1R5G5B5 || descSrc.Format == D3DFMT_X8R8G8B8);
-	if (descSrc.Format == D3DFMT_A8R8G8B8 || descSrc.Format == D3DFMT_X8R8G8B8)
-	{
-		imageFormat = gli::format::FORMAT_RGBA8_UNORM_PACK8;	
-	}
-	else if (descSrc.Format == D3DFMT_A1R5G5B5)
-	{
-		imageFormat = gli::format::FORMAT_A1RGB5_UNORM_PACK16;
-	}
-	else
-	{
-		return D3DERR_INVALIDCALL;
-	}
-
-	// Create two levels of mips, 0 and 1
-	gli::texture2d texSrc(imageFormat, gli::extent2d(descSrc.Width, descSrc.Height), 2);
-
-	// Copy the data to level 0
-	memcpy(texSrc.data(), srcRect.pBits, texSrc.size());
-	// Generate mip 1 from level 0
-	gli::texture2d mipMap = gli::generate_mipmaps(texSrc, gli::filter::FILTER_LINEAR);
-
-	if (mipMap.size(1) != destRect.Pitch * descDest.Height)
-	{
-		// The generated dimension would not be the same as the destination
-		// This does not happen in the game, yet let's not allow it
-		pDestSurface->UnlockRect();
-		pSrcSurface->UnlockRect();
-		return D3DERR_INVALIDCALL;
-	}
-
-	// Copy mip level 1 to the destination
-	memcpy(destRect.pBits, mipMap.data(0,0,1), destRect.Pitch * descDest.Height);
-
-	pDestSurface->UnlockRect();
-	pSrcSurface->UnlockRect();
-
-	return D3D_OK;
-#else
-	// GeneralsX @bugfix BenderAI 07/03/2026 macOS: GLI not available due to Apple Clang ambiguity.
-	// Implement manual box filter downsampling for mipmap generation.
+	// Warpzone: the box filters below (once macOS only) now run on every platform: every
+	// mip level the game builds is exactly half the size of the one above it. The GLI path
+	// that did this before copied texSrc.size() bytes from the source, which is the size of
+	// BOTH mip levels it holds (1.25x the surface): it read past the end of the locked
+	// texture and crashed on Android (SIGSEGV in memcpy while loading the terrain).
 	// This is critical for terrain textures - without mipmaps, terrain renders black.
 	if (descDest.Width == descSrc.Width / 2 && descDest.Height == descSrc.Height / 2)
 	{
@@ -370,6 +270,56 @@ D3DXLoadSurfaceFromSurface(
 		return D3D_OK;
 	}
 
+#ifndef __APPLE__
+	// Other sizes: GLI (no GLI on macOS, Apple Clang ambiguity)
+	// Pick a compatible format
+	gli::format imageFormat = gli::format::FORMAT_RGBA8_UNORM_PACK8;
+
+	assert(descSrc.Format == D3DFMT_A8R8G8B8 || descSrc.Format == D3DFMT_A1R5G5B5 || descSrc.Format == D3DFMT_X8R8G8B8);
+	if (descSrc.Format == D3DFMT_A8R8G8B8 || descSrc.Format == D3DFMT_X8R8G8B8)
+	{
+		imageFormat = gli::format::FORMAT_RGBA8_UNORM_PACK8;	
+	}
+	else if (descSrc.Format == D3DFMT_A1R5G5B5)
+	{
+		imageFormat = gli::format::FORMAT_A1RGB5_UNORM_PACK16;
+	}
+	else
+	{
+		pDestSurface->UnlockRect();
+		pSrcSurface->UnlockRect();
+		return D3DERR_INVALIDCALL;
+	}
+
+	// Create two levels of mips, 0 and 1
+	gli::texture2d texSrc(imageFormat, gli::extent2d(descSrc.Width, descSrc.Height), 2);
+
+	// Copy the data to level 0, row by row: level 0 only, never the size of both levels
+	const size_t texRow = texSrc.size(0) / descSrc.Height;
+	for (UINT y = 0; y < descSrc.Height; y++)
+	{
+		memcpy((char *)texSrc.data(0, 0, 0) + y * texRow, (const char *)srcRect.pBits + y * srcRect.Pitch, texRow);
+	}
+	// Generate mip 1 from level 0
+	gli::texture2d mipMap = gli::generate_mipmaps(texSrc, gli::filter::FILTER_LINEAR);
+
+	if (mipMap.size(1) != destRect.Pitch * descDest.Height)
+	{
+		// The generated dimension would not be the same as the destination
+		// This does not happen in the game, yet let's not allow it
+		pDestSurface->UnlockRect();
+		pSrcSurface->UnlockRect();
+		return D3DERR_INVALIDCALL;
+	}
+
+	// Copy mip level 1 to the destination
+	memcpy(destRect.pBits, mipMap.data(0,0,1), destRect.Pitch * descDest.Height);
+
+	pDestSurface->UnlockRect();
+	pSrcSurface->UnlockRect();
+
+	return D3D_OK;
+#else
 	// Non-power-of-two scaling not supported
 	pDestSurface->UnlockRect();
 	pSrcSurface->UnlockRect();
@@ -432,8 +382,9 @@ D3DXFilterTexture(
 				// Copy the data
 				D3DXLoadSurfaceFromSurface(mipsurf, NULL, NULL, topsurf, NULL, NULL, Filter, 0);
 
-				// Release the surface
-				mipsurf->Release();
+				// The next level is built from this one (Warpzone: release the old source,
+				// not the new one, which is used next and released after the loop)
+				topsurf->Release();
 				topsurf = mipsurf;
 
 				Level++;

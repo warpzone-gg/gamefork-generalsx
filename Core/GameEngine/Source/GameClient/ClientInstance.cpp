@@ -38,6 +38,20 @@ bool ClientInstance::initialize()
 		return true;
 	}
 
+	// Warpzone: named mutexes are stubs on POSIX, so the instance is chosen explicitly
+	// (also on Windows, so a build under Wine joins the same loopback LAN test):
+	// CNC_INSTANCE=N runs as multi client instance N (own Options_InstanceNN.ini, own
+	// loopback LAN address 127.0.0.N). Used to test LAN/multiplayer on one machine.
+	if (const char *instance = getenv("CNC_INSTANCE"))
+	{
+		const int n = atoi(instance);
+		if (n >= 1 && n <= 8)
+		{
+			s_isMultiInstance = true;
+			s_instanceIndex = (UnsignedInt)(n - 1);
+		}
+	}
+
 	// Create a mutex with a unique name to Generals in order to determine if our app is already running.
 	// WARNING: DO NOT use this number for any other application except Generals.
 	while (true)

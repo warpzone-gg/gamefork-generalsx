@@ -48,6 +48,7 @@
 #include "Common/RandomValue.h"
 #include "Common/CRCDebug.h"
 #include "Common/OptionPreferences.h"
+#include "Common/BotMatch.h"
 #include "Common/version.h"
 #include <Utility/bit_adapter.h>
 
@@ -318,6 +319,7 @@ RecorderClass::RecorderClass()
 	m_fileName.clear();
 	m_currentFilePosition = 0;
 	m_doingAnalysis = FALSE;
+	m_isCatchUpFeed = FALSE;
 	m_archiveReplays = FALSE;
 	m_nextFrame = 0;
 	m_wasDesync = FALSE;
@@ -437,10 +439,60 @@ void RecorderClass::stopPlayback() {
 	}
 	m_fileName.clear();
 
-	if (!m_doingAnalysis)
+	if (!m_doingAnalysis && !m_isCatchUpFeed)
 	{
 		TheGameLogic->exitGame();
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Warpzone: catch-up feed for rejoining a running game.
+//-------------------------------------------------------------------------------------------------
+Bool RecorderClass::openCatchUpFeed(const AsciiString& path, AsciiString& gameOptions)
+{
+	m_isCatchUpFeed = TRUE;
+	ReplayHeader header;
+	if (!readReplayHeader(header, path, TRUE))
+		return FALSE;
+	gameOptions = header.gameOptions;
+
+	Int value = 0;
+	m_file->read(&value, sizeof(value));	// difficulty
+	m_file->read(&m_originalGameMode, sizeof(m_originalGameMode));
+	m_file->read(&value, sizeof(value));	// rank points
+	m_file->read(&value, sizeof(value));	// max fps
+
+	m_nextFrame = 0;
+	readNextFrame();
+	return m_file != nullptr;
+}
+
+void RecorderClass::appendCatchUpFrame(UnsignedInt frame)
+{
+	while (m_file != nullptr && m_nextFrame == frame)
+	{
+		appendNextCommand();
+		readNextFrame();
+	}
+}
+
+void RecorderClass::closeCatchUpFeed()
+{
+	if (m_file != nullptr)
+	{
+		m_file->close();
+		m_file = nullptr;
+	}
+	m_nextFrame = -1;
+}
+
+AsciiString RecorderClass::getRecordingPath() const
+{
+	if (m_mode != RECORDERMODETYPE_RECORD || m_file == nullptr || m_fileName.isEmpty())
+		return AsciiString::TheEmptyString;
+	AsciiString path = getReplayDir();
+	path.concat(m_fileName);
+	return path;
 }
 
 /**
@@ -711,6 +763,11 @@ void RecorderClass::stopRecording() {
  */
 void RecorderClass::archiveReplay(AsciiString fileName)
 {
+	// Warpzone: split screen windows all record the same match; the first one keeps it.
+	// Headless bot matches (-botMatch, bot-ladder.py) keep only LastReplay.
+	if (rts::ClientInstance::getInstanceId() > 1u || BotMatch::isActive())
+		return;
+
 	SYSTEMTIME st;
 	GetLocalTime(&st);
 
@@ -725,14 +782,18 @@ void RecorderClass::archiveReplay(AsciiString fileName)
 	if (!sourcePath.endsWith(extension))
 		sourcePath.concat(extension);
 
-	AsciiString destPath = getReplayArchiveDir();
+	// Warpzone: kept in the Replays folder itself (not ArchivedReplays), so the replay
+	// menu lists every match next to LastReplay.
+	AsciiString destPath = getReplayDir();
 	TheFileSystem->createDirectory(destPath.str());
 
 	destPath.concat(archiveFileName);
 	destPath.concat(extension);
 
 	if (!CopyFile(sourcePath.str(), destPath.str(), FALSE))
-		DEBUG_LOG(("RecorderClass::archiveReplay: Failed to copy %s to %s", sourcePath.str(), destPath.str()));
+		fprintf(stderr, "[warpzone] replay not kept: copying %s to %s failed\n", sourcePath.str(), destPath.str());
+	else
+		fprintf(stderr, "[warpzone] replay kept: %s\n", destPath.str());
 }
 
 /**

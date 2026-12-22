@@ -1,0 +1,261 @@
+# Warpzone descriptor for Command & Conquer: Generals - Zero Hour on GeneralsX
+# (hosted releases on warpzone.gg). The release workflow sends it with every
+# release (wz publish).
+# The base game Generals is in the same entry (no second entry):
+# GENERALS in Zero Hour's main menu starts it, ZERO HOUR in its menu goes back.
+id = "command-conquer-generals"
+name = "Command & Conquer: Generals - Zero Hour"
+steamgriddb = 5249925
+tagline = "Zero Hour rebuilt on GeneralsX, played from your own copy"
+description = """
+Command & Conquer: Generals - Zero Hour and the original Generals on GeneralsX: the original engine, continued by TheSuperHackers and ported to Linux, macOS and Windows by the GeneralsX project, built for Warpzone.
+
+You need your own copy of the game; no game data is included.
+
+The original Generals (without Zero Hour) is in here too: GENERALS in the main menu starts it, ZERO HOUR in its main menu brings you back. It needs your Generals game folder as well (Steam installs it along with Zero Hour); the Warpzone extras below are Zero Hour's.
+
+Campaigns, Skirmish against the AI, replays and maps play as in the original. Every skirmish, LAN and online match is kept as a replay (named by date and time, with your Warpzone account like your saves): Load > Load Replay lists and plays them. Your saves follow your Warpzone account to your other computers, Linux and Windows alike. Warp drops you straight back into your last game, or into a new skirmish with your last settings; Esc in warp mode opens the warp menu (change map, switch to another Warpzone game). Skirmish victories count on the leaderboards. Ranked play: RANKED 1V1 and RANKED 2V2 in the Online lobby find opponents of your strength; the match sets itself up on an official map and its result goes to the Warpzone ladder. Your settings (scrolling, mouse and camera options, not your machine's graphics), your own key bindings and your stats, medals and Generals' Challenge progress follow your Warpzone account too. The launcher's display mode, resolution and volumes apply in the game (changed in the launcher, they replace the game's own Options at the next start). Split screen: SPLIT SCREEN in the main menu splits your screen into one window per connected controller (2 to 8 players), all in one LAN game on your computer; mouse and keyboard work in every window. Each window plays as the Warpzone account seated at that controller in the launcher (its own saves, settings and stats); a seat without an account plays as a guest. Online play through Warpzone: Multiplayer > Online lists the games of other Warpzone players; everything the LAN offers (AI armies, archon teams, co-op campaign) works online, up to 8 players, Linux and Windows together. Host from the launcher as Friends only and only your Warpzone friends see your game; they join it from their Online lobby or with Join their game in the launcher's Friends tab. Watch a running online game from the launcher: you see every side live, like a replay, also when you come in late. On Linux it needs a Vulkan graphics driver. macOS (Apple Silicon, new and still untested on a real Mac) runs through MoltenVK. Android (arm64; needs a Vulkan 1.1 graphics driver: Snapdragon/Adreno, newer chips, and older Mali phones like the Galaxy A51 with a renderer of their own): the app copies your game files once (pick your Zero Hour folder, or send it from another device with the launcher) and plays by touch: tap selects and commands, drag draws a selection box, long press is a right click, two fingers pan, pinch zooms. Mods: the launcher's Mods tab adds mods and maps from the Warpzone mod repository; the main menu names the active ones. Warpzone's own menus and messages follow the launcher's language (English, German, French, Spanish, Chinese, Russian); the game's own text is in the language of your copy. Vanilla (the launcher's Vanilla button) starts the original Zero Hour without any of the above. Not affiliated with or endorsed by Electronic Arts."""
+homepage = "https://github.com/warpzone-gg/gamefork-generalsx"
+accent = "#8a2a1e"
+motif = "tanks"
+tier = 2
+local_players = 8
+third_party = true
+status = "preview"
+requires = "Your own Command & Conquer: Generals - Zero Hour (Steam, EA App or retail)"
+
+[install]
+hosted = true
+prerelease = true
+unpack = "extract"
+assets = { linux = "cnc-generals-*-linux-x86_64.tar.gz", deck = "cnc-generals-*-linux-x86_64.tar.gz", windows = "cnc-generals-*-windows-x86.zip", macos = "cnc-generals-*-macos-arm64.tar.gz", android = "cnc-generals-*-android.apk" }
+
+[launch]
+exec = { linux = "cnc-generals/cnc-generals", deck = "cnc-generals/cnc-generals", windows = "cnc-generals/cnc-generals.exe", macos = "cnc-generals/cnc-generals", android = "gg.warpzone.cncgenerals" }
+args = ["--game", "zh"]
+
+# Online: one room per hosted game (the LAN lobby over Warpzone, WarpzoneNet.cpp);
+# 8 players like the original (observers count).
+[rooms]
+max_players = 8
+
+# Mods from the Warpzone mod repository (WarpzoneMods.cpp): the launcher unpacks each
+# zip; the game mounts every *.big in it over its own archives (in load order, later
+# mods win) and lists the maps in its Maps/ folder. Data only, no code.
+[mods]
+categories = [
+  { id = "mod", label = "Mods", description = "Changes to the game: units, balance, art, sound (.big archives)" },
+  { id = "map", label = "Maps", description = "Skirmish and multiplayer maps (Maps/<name>/<name>.map)" },
+]
+max_size_mb = 50
+contains_code = false
+install = "extract"
+
+# Ranked play over Warpzone rooms (WarpzoneNet.cpp): RANKED 1V1 / RANKED 2V2 in the Online
+# lobby queue; the matchmaker's room hosts a LAN game on an official map, every player reports
+# the result from the score screen.
+[[ladder]]
+id = "1v1"
+title = "1 vs 1"
+teams = 2
+team_size = 1
+
+[[ladder]]
+id = "2v2"
+title = "2 vs 2"
+teams = 2
+team_size = 2
+
+# Skirmish against the AI (one human player): victories in total, and the fastest win
+# against at least one Hard army (game time).
+[[leaderboards]]
+id = "skirmish-wins"
+title = "Skirmish victories against the AI"
+kind = "score"
+
+[[leaderboards]]
+id = "fastest-victory-hard"
+title = "Fastest skirmish victory against a Hard army"
+kind = "time"
+seasonal = true
+
+# The start script reads WARPZONE_DATA_ZEROHOUR.
+[[data]]
+id = "zerohour"
+label = "Command & Conquer: Generals - Zero Hour game folder"
+description = "The folder of your own Zero Hour (Steam, EA App, The First Decade or the CDs, patched to 1.04), with INIZH.big in it. The Steam version brings the base game along; otherwise Generals is needed too."
+files = ["./INIZH.big"]
+steam = ["Command & Conquer Generals - Zero Hour"]
+# Warpzone 0.3.28+: [[data]] copy (files Send to my other devices copies). The
+# server still runs 0.3.13 and refuses the key; enable with the first publish after:
+# copy = ["*.big", "Data", "MSS", "mss32.dll", "binkw32.dll"]  # any depth: covers ZH_Generals/ too
+buy = [{ label = "Steam", url = "https://store.steampowered.com/app/2732960/" }, { label = "EA App", url = "https://www.ea.com/games/command-and-conquer/command-and-conquer-the-ultimate-collection" }]
+
+# The base game for the main menu's GENERALS button (WarpzoneGameSwitch.h); the start
+# script reads WARPZONE_DATA_GENERALS. Optional: Zero Hour plays without it.
+[[data]]
+id = "generals"
+label = "Command & Conquer: Generals game folder (optional)"
+description = "The folder of your own Generals (Steam, EA App, The First Decade or the CDs, patched to 1.08), with INI.big in it. Only needed to play the original Generals from the main menu."
+files = ["./INI.big"]
+steam = ["Command and Conquer Generals"]
+optional = true
+buy = [{ label = "Steam", url = "https://store.steampowered.com/app/2732960/" }]
+
+# achievements: generated by scripts/warpzone/achievements.py, do not edit by hand
+# Earned per seat on the player's own account, offline too (WarpzoneServices.cpp unlockAchievement,
+# called from ScoreScreen.cpp). Icons: our own art, shipped in cnc-generals/achievements/.
+
+[[achievements]]
+id = "win-usa"
+points = 10
+icon = "cnc-generals/achievements/win-usa.png"
+name = { en = "Stars and Stripes", de = "Sterne und Streifen", fr = "Bannière étoilée", es = "Barras y estrellas", "zh-Hans" = "星条旗", ru = "Звёзды и полосы" }
+description = { en = "Win a skirmish, LAN or online game as the USA.", de = "Gewinne ein Gefecht, LAN- oder Online-Spiel als USA.", fr = "Gagne une escarmouche, une partie en LAN ou en ligne avec les USA.", es = "Gana una escaramuza, partida LAN u online con EE. UU.", "zh-Hans" = "以美国赢得一场遭遇战、局域网或在线对战。", ru = "Победите в схватке, по сети или онлайн за США." }
+
+[[achievements]]
+id = "win-china"
+points = 10
+icon = "cnc-generals/achievements/win-china.png"
+name = { en = "Red Dragon", de = "Roter Drache", fr = "Dragon rouge", es = "Dragón rojo", "zh-Hans" = "赤龙", ru = "Красный дракон" }
+description = { en = "Win a skirmish, LAN or online game as China.", de = "Gewinne ein Gefecht, LAN- oder Online-Spiel als China.", fr = "Gagne une escarmouche, une partie en LAN ou en ligne avec la Chine.", es = "Gana una escaramuza, partida LAN u online con China.", "zh-Hans" = "以中国赢得一场遭遇战、局域网或在线对战。", ru = "Победите в схватке, по сети или онлайн за Китай." }
+
+[[achievements]]
+id = "win-gla"
+points = 10
+icon = "cnc-generals/achievements/win-gla.png"
+name = { en = "Desert Scorpion", de = "Wüstenskorpion", fr = "Scorpion du désert", es = "Escorpión del desierto", "zh-Hans" = "沙漠毒蝎", ru = "Пустынный скорпион" }
+description = { en = "Win a skirmish, LAN or online game as the GLA.", de = "Gewinne ein Gefecht, LAN- oder Online-Spiel als GLA.", fr = "Gagne une escarmouche, une partie en LAN ou en ligne avec la GLA.", es = "Gana una escaramuza, partida LAN u online con el GLA.", "zh-Hans" = "以全球解放军赢得一场遭遇战、局域网或在线对战。", ru = "Победите в схватке, по сети или онлайн за GLA." }
+
+[[achievements]]
+id = "win-hard"
+points = 20
+icon = "cnc-generals/achievements/win-hard.png"
+name = { en = "No Mercy", de = "Keine Gnade", fr = "Sans pitié", es = "Sin piedad", "zh-Hans" = "毫不留情", ru = "Без пощады" }
+description = { en = "Win a skirmish against at least one Hard AI army.", de = "Gewinne ein Gefecht gegen mindestens eine schwere KI-Armee.", fr = "Gagne une escarmouche contre au moins une armée IA difficile.", es = "Gana una escaramuza contra al menos un ejército IA difícil.", "zh-Hans" = "在遭遇战中击败至少一支困难电脑军队。", ru = "Победите в схватке хотя бы одну армию ИИ уровня «Сложный»." }
+
+[[achievements]]
+id = "win-outnumbered"
+points = 50
+icon = "cnc-generals/achievements/win-outnumbered.png"
+name = { en = "Against All Odds", de = "Allen Widrigkeiten zum Trotz", fr = "Contre toute attente", es = "Contra todo pronóstico", "zh-Hans" = "以寡敌众", ru = "Вопреки всему" }
+description = { en = "Win a skirmish alone against three or more Hard AI armies.", de = "Gewinne allein ein Gefecht gegen drei oder mehr schwere KI-Armeen.", fr = "Gagne seul une escarmouche contre trois armées IA difficiles ou plus.", es = "Gana solo una escaramuza contra tres o más ejércitos IA difíciles.", "zh-Hans" = "在遭遇战中独自击败三支或更多困难电脑军队。", ru = "Победите в одиночку в схватке три или больше армий ИИ уровня «Сложный»." }
+
+[[achievements]]
+id = "blitz"
+points = 25
+icon = "cnc-generals/achievements/blitz.png"
+name = { en = "Blitzkrieg", de = "Blitzkrieg", fr = "Guerre éclair", es = "Guerra relámpago", "zh-Hans" = "闪电战", ru = "Блицкриг" }
+description = { en = "Win a skirmish, LAN or online game in under 10 minutes of game time.", de = "Gewinne ein Gefecht, LAN- oder Online-Spiel in weniger als 10 Minuten Spielzeit.", fr = "Gagne une escarmouche, une partie en LAN ou en ligne en moins de 10 minutes de jeu.", es = "Gana una escaramuza, partida LAN u online en menos de 10 minutos de juego.", "zh-Hans" = "在 10 分钟游戏时间内赢得遭遇战、局域网或在线对战。", ru = "Победите в схватке, по сети или онлайн менее чем за 10 минут игрового времени." }
+
+[[achievements]]
+id = "win-versus"
+points = 20
+icon = "cnc-generals/achievements/win-versus.png"
+name = { en = "Commander", de = "Kommandant", fr = "Commandant", es = "Comandante", "zh-Hans" = "指挥官", ru = "Командир" }
+description = { en = "Win a LAN or online game against another player.", de = "Gewinne ein LAN- oder Online-Spiel gegen einen anderen Spieler.", fr = "Gagne une partie en LAN ou en ligne contre un autre joueur.", es = "Gana una partida LAN u online contra otro jugador.", "zh-Hans" = "在局域网或在线对战中击败另一名玩家。", ru = "Победите другого игрока по сети или онлайн." }
+
+[[achievements]]
+id = "win-ranked"
+points = 30
+icon = "cnc-generals/achievements/win-ranked.png"
+name = { en = "Ranked Victor", de = "Ranglistensieger", fr = "Vainqueur classé", es = "Vencedor clasificado", "zh-Hans" = "排位胜者", ru = "Рейтинговая победа" }
+description = { en = "Win a ranked match on the Warpzone ladder.", de = "Gewinne ein Ranglistenspiel auf der Warpzone-Rangliste.", fr = "Gagne un match classé sur le classement Warpzone.", es = "Gana una partida clasificatoria en la clasificación de Warpzone.", "zh-Hans" = "在 Warpzone 天梯上赢得一场排位赛。", ru = "Победите в рейтинговом матче лестницы Warpzone." }
+
+[[achievements]]
+id = "split-screen-win"
+points = 15
+icon = "cnc-generals/achievements/split-screen-win.png"
+name = { en = "Couch Command", de = "Sofakommando", fr = "Commandement du canapé", es = "Mando desde el sofá", "zh-Hans" = "沙发指挥部", ru = "Диванное командование" }
+description = { en = "Win a split-screen game against another player on the same computer.", de = "Gewinne ein Splitscreen-Spiel gegen einen anderen Spieler am selben Computer.", fr = "Gagne une partie en écran partagé contre un autre joueur sur le même ordinateur.", es = "Gana una partida a pantalla dividida contra otro jugador en el mismo ordenador.", "zh-Hans" = "在同一台电脑上的分屏对战中击败另一名玩家。", ru = "Победите другого игрока в игре на разделённом экране на одном компьютере." }
+
+[[achievements]]
+id = "coop-mission"
+points = 20
+icon = "cnc-generals/achievements/coop-mission.png"
+name = { en = "Brothers in Arms", de = "Waffenbrüder", fr = "Frères d'armes", es = "Hermanos de armas", "zh-Hans" = "战友", ru = "Братья по оружию" }
+description = { en = "Win a campaign mission in co-op.", de = "Gewinne eine Kampagnenmission im Koop.", fr = "Gagne une mission de campagne en coopération.", es = "Gana una misión de campaña en cooperativo.", "zh-Hans" = "在合作模式中赢得一个战役任务。", ru = "Выполните миссию кампании в кооперативе." }
+
+[[achievements]]
+id = "mission-win"
+points = 10
+icon = "cnc-generals/achievements/mission-win.png"
+name = { en = "Field Promotion", de = "Beförderung im Feld", fr = "Promotion sur le terrain", es = "Ascenso en campaña", "zh-Hans" = "战地晋升", ru = "Повышение в поле" }
+description = { en = "Win a campaign mission.", de = "Gewinne eine Kampagnenmission.", fr = "Gagne une mission de campagne.", es = "Gana una misión de campaña.", "zh-Hans" = "赢得一个战役任务。", ru = "Выполните миссию кампании." }
+
+[[achievements]]
+id = "campaign-usa"
+points = 40
+icon = "cnc-generals/achievements/campaign-usa.png"
+name = { en = "Operation Liberty", de = "Operation Freiheit", fr = "Opération Liberté", es = "Operación Libertad", "zh-Hans" = "自由行动", ru = "Операция «Свобода»" }
+description = { en = "Complete the USA campaign.", de = "Schließe die USA-Kampagne ab.", fr = "Termine la campagne USA.", es = "Completa la campaña de EE. UU.", "zh-Hans" = "完成美国战役。", ru = "Пройдите кампанию США." }
+
+[[achievements]]
+id = "campaign-china"
+points = 40
+icon = "cnc-generals/achievements/campaign-china.png"
+name = { en = "The Long March", de = "Der Lange Marsch", fr = "La Longue Marche", es = "La Larga Marcha", "zh-Hans" = "长征", ru = "Великий поход" }
+description = { en = "Complete the China campaign.", de = "Schließe die China-Kampagne ab.", fr = "Termine la campagne Chine.", es = "Completa la campaña de China.", "zh-Hans" = "完成中国战役。", ru = "Пройдите кампанию Китая." }
+
+[[achievements]]
+id = "campaign-gla"
+points = 40
+icon = "cnc-generals/achievements/campaign-gla.png"
+name = { en = "Scorched Earth", de = "Verbrannte Erde", fr = "Terre brûlée", es = "Tierra quemada", "zh-Hans" = "焦土", ru = "Выжженная земля" }
+description = { en = "Complete the GLA campaign.", de = "Schließe die GLA-Kampagne ab.", fr = "Termine la campagne GLA.", es = "Completa la campaña del GLA.", "zh-Hans" = "完成全球解放军战役。", ru = "Пройдите кампанию GLA." }
+
+[[achievements]]
+id = "campaign-hard"
+points = 60
+icon = "cnc-generals/achievements/campaign-hard.png"
+name = { en = "Hardened Veteran", de = "Abgehärteter Veteran", fr = "Vétéran aguerri", es = "Veterano curtido", "zh-Hans" = "身经百战", ru = "Закалённый ветеран" }
+description = { en = "Complete the USA, China or GLA campaign on Hard.", de = "Schließe die USA-, China- oder GLA-Kampagne auf Schwer ab.", fr = "Termine la campagne USA, Chine ou GLA en difficile.", es = "Completa la campaña de EE. UU., China o GLA en difícil.", "zh-Hans" = "以困难难度完成美国、中国或全球解放军战役。", ru = "Пройдите кампанию США, Китая или GLA на уровне «Сложный»." }
+
+[[achievements]]
+id = "challenge-win"
+points = 20
+icon = "cnc-generals/achievements/challenge-win.png"
+name = { en = "Challenger", de = "Herausforderer", fr = "Challenger", es = "Aspirante", "zh-Hans" = "挑战者", ru = "Претендент" }
+description = { en = "Defeat a general in Generals' Challenge.", de = "Besiege einen General in der Generals-Herausforderung.", fr = "Bats un général dans le Défi des généraux.", es = "Derrota a un general en el Desafío de generales.", "zh-Hans" = "在将军挑战中击败一名将军。", ru = "Победите генерала в «Испытании генералов»." }
+
+[[achievements]]
+id = "generals-challenge"
+points = 100
+icon = "cnc-generals/achievements/generals-challenge.png"
+name = { en = "Five-Star General", de = "Fünf-Sterne-General", fr = "Général cinq étoiles", es = "General de cinco estrellas", "zh-Hans" = "五星上将", ru = "Пятизвёздный генерал" }
+description = { en = "Complete Generals' Challenge.", de = "Schließe die Generals-Herausforderung ab.", fr = "Termine le Défi des généraux.", es = "Completa el Desafío de generales.", "zh-Hans" = "完成将军挑战。", ru = "Пройдите «Испытание генералов»." }
+# achievements: end
+
+[features]
+singleplayer = true
+bots = true
+local_players = 8  # split screen: one window per player (SPLIT SCREEN in the main menu)
+local_modes = ["split"]
+online_players = 8
+online_native = true  # the engine's own LAN play, next to Warpzone rooms
+archon = true  # Archon teams: several players share one army (0.5.0)
+coop_campaign = "stock"  # stock Zero Hour missions in co-op from the LAN lobby (0.5.0)
+view_toggle = "n/a"  # each player commands their own camera
+bot_training = false
+offline = true
+input = ["keyboard", "mouse", "controller", "touch"]
+glyphs = true
+accounts_per_seat = true  # split screen: every window plays as the account the launcher's Who plays? seated there (saves, settings, stats); a seat without one is a guest (0.17.0)
+sync = ["settings", "progress", "saves"]  # Options (not the machine's graphics/resolution), key bindings (CommandMap.ini), stats and Generals' Challenge progress, saves (0.17.0)
+warp = true
+# warp_online = false: the server (0.3.13) refuses the key; enable with a newer server
+# (an online match is not handed to another game: rooms are per hosted game)
+resilient = true  # LAN: pause on drop, AI takeover, rejoin your own dropped slot
+ladder = true  # RANKED 1V1 / 2V2 in the Online lobby (0.17.0)
+leaderboards = true
+mods = true
+translations = ["en", "de", "fr", "es", "zh-Hans", "ru"]  # our own UI text (Core/GameEngine/i18n, Android res/values-*); the game's text comes from the player's own localized files (0.16.0)
+common_settings = true  # the launcher's display mode, resolution and volumes (settings.json -> Options.ini when changed there) (0.14.0)
+platforms_equal = false  # Linux, Windows, macOS and Android ship the same version; macOS (Apple Silicon) is built by CI and untested, split screen not there
+achievements = true  # 17 Warpzone achievements (own names and icons), per seat (split screen: each window's account), offline (journal, sent later) (0.18.0)
+friends = true  # host from the launcher as Friends only: only your friends see and join the game; Join their game in the Friends tab opens their lobby (0.15.0)
+spectators = true  # Watch in the launcher: the room host streams its replay recording, the spectator plays it live (also mid-game) (0.13.0)
+replays = true  # every match kept as the engine's own .rep in the account's Replays folder; Load Replay plays them (0.12.0)
+replay_resume = true  # PLAY FROM HERE in a replay's menu: you take the watched player's seat (human or bot), the AI the others; watching nobody: the AI plays every side (0.18.0)
+vanilla = true  # --warpzone-vanilla / WARPZONE_VANILLA=1: the original Zero Hour on the port engine (no Warpzone services, launcher mods or our menu additions) (0.19.0)
+unsupported_reason = { online_players = "8 players in one game, like the original engine.", local_players = "8 players, the engine's limit for one game.", local_modes = "Split screen only: a strategy game has no shared screen.", view_toggle = "Each player commands their own camera; another player's view would only reveal the enemy.", bot_training = "The AI is scripted: headless AI-vs-AI matches rate its levels (Elo), there is nothing to train." }

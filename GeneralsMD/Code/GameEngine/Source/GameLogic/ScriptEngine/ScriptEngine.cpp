@@ -5426,6 +5426,21 @@ void ScriptEngine::reset()
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Warpzone: a player's script list was replaced during the game (AI takeover of a dropped
+		player). Do the per script setup newMap() does for the lists that exist at map start. */
+//-------------------------------------------------------------------------------------------------
+void ScriptEngine::addScriptListDuringGame(ScriptList *pSL)
+{
+	if (pSL == nullptr)
+		return;
+	for (Script *pScr = pSL->getScript(); pScr; pScr = pScr->getNext())
+		checkConditionsForTeamNames(pScr);
+	for (ScriptGroup *pGroup = pSL->getScriptGroup(); pGroup; pGroup = pGroup->getNext())
+		for (Script *pScr = pGroup->getScript(); pScr; pScr = pScr->getNext())
+			checkConditionsForTeamNames(pScr);
+}
+
+//-------------------------------------------------------------------------------------------------
 /** newMap */
 //-------------------------------------------------------------------------------------------------
 void ScriptEngine::newMap()

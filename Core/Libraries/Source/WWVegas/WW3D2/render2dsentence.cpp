@@ -1946,6 +1946,8 @@ FontCharsClass::Free_GDI_Font ()
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
+#include <string>
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
@@ -2060,6 +2062,10 @@ FontCharsClass::Locate_Font_FontConfig (const char *font_name)
 		candidates[candidate_count++] = "LiberationMono-Regular";
 		candidates[candidate_count++] = "liberationmono-regular";
 		candidates[candidate_count++] = "LiberationMono";
+	} else if ( strcmp( normalized, "arialunicodems" ) == 0 ) {
+		// Warpzone: the wide-coverage UI font (tooltips); without fontconfig (Android) the
+		// bundled Noto Sans SC stands in, as fontconfig picks a wide-coverage font on desktops
+		candidates[candidate_count++] = "notosanssc";
 	} else if ( is_fa_brands ) {
 		candidates[candidate_count++] = "fa-brands-400";
 		candidates[candidate_count++] = "fa-brands-400.ttf";
@@ -2081,7 +2087,7 @@ FontCharsClass::Locate_Font_FontConfig (const char *font_name)
 	//
 	// Tier 2: System Fontconfig match (desktop Linux/macOS)
 	//
-#if !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#if !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) && !defined(__ANDROID__)
 	FcConfig *config = FcInitLoadConfigAndFonts();
 	if ( config != nullptr ) {
 		FcPattern *pattern = FcNameParse( (const FcChar8*)font_name );
@@ -2152,8 +2158,12 @@ FontCharsClass::Locate_Font_FontConfig (const char *font_name)
 		}
 	}
 
-	fprintf( stderr, "[Font] WARNING: Unable to resolve font '%s' (all tiers exhausted)\n", font_name );
-	fflush( stderr );
+	// Warpzone: say it once per name (it was printed thousands of times on Android)
+	static std::set<std::string> s_reported;
+	if ( s_reported.insert( font_name ).second ) {
+		fprintf( stderr, "[Font] WARNING: Unable to resolve font '%s' (all tiers exhausted)\n", font_name );
+		fflush( stderr );
+	}
 	return nullptr;
 }
 

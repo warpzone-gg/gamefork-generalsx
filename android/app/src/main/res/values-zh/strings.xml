@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pick_folder">选择游戏文件夹</string>
+    <string name="close">关闭</string>
+    <string name="need_base_game">零点行动已就绪，但还需要基础游戏《将军》。\n\n请选择你的《命令与征服：将军》文件夹（含有 INI.big 的那个）。Steam 版零点行动内含此文件夹，名为 ZH_Generals。</string>
+    <string name="explain">本游戏使用你自己的游戏文件运行。\n\n请选择你的零点行动文件夹（含有 INIZH.big 的那个；Steam、EA App、The First Decade 或已打 1.04 补丁的光盘版）。你的其他设备可以用 Warpzone 启动器发送它（发送到我的其他设备）：它会出现在 Download/Warpzone/command-conquer-generals。\n\n约 3 GB 将被复制到应用中。</string>
+    <string name="no_picker" formatted="true">此设备没有文件夹选择器：%1$s</string>
+    <string name="looking">正在查找游戏文件…</string>
+    <string name="no_game_files">该文件夹中没有零点行动（INIZH.big）或将军（INI.big）。</string>
+    <string name="zero_hour_missing">这是《将军》；仍缺少零点行动（INIZH.big）。</string>
+    <string name="copying" formatted="true">正在复制游戏文件… %1$d / %2$d MB\n%3$s</string>
+    <string name="cannot_write" formatted="true">无法写入 %1$s</string>
+    <string name="cannot_read" formatted="true">无法读取 %1$s</string>
+    <string name="no_vulkan">不支持 Vulkan</string>
+    <string name="gpu_unsupported" formatted="true">抱歉，此设备的图形芯片无法运行本游戏。\n\n零点行动在 Android 上需要支持 Vulkan 1.1 的图形驱动，或高通骁龙（Adreno）芯片。此设备 %1$s 只有 %2$s。\n\nPC 版（Linux、Windows）可在你的其他设备上游玩。</string>
+</resources>

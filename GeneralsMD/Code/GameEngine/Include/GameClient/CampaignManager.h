@@ -150,6 +150,11 @@ public:
 		return 0;
 	}
 
+	// Warpzone co-op campaign: the missions of the USA, GLA and China campaigns can be played in a LAN game.
+	Mission *findCoopMission( const AsciiString& mapName, Campaign **campaignOut = nullptr, Int *missionNumberOut = nullptr );
+	void getCoopMissionMaps( std::vector<AsciiString>& maps );	///< map names, campaign order
+	UnicodeString getCoopMissionDisplayName( const AsciiString& mapName );	///< "Co-op: USA 1", empty if not a co-op mission
+
 	GameDifficulty getGameDifficulty() const { return m_difficulty; }
 	void setGameDifficulty(GameDifficulty d) { m_difficulty = d; }
 
@@ -173,3 +178,10 @@ private:
 // EXTERNALS //////////////////////////////////////////////////////////////////
 //-----------------------------------------------------------------------------
 extern CampaignManager *TheCampaignManager;
+
+// Warpzone co-op campaign: a LAN game on a campaign mission map; every human commands the mission's player.
+enum { COOP_CAMPAIGN_MAX_PLAYERS = 4 };
+inline Bool isCoopCampaignMap( const AsciiString& mapName )
+{
+	return TheCampaignManager && TheCampaignManager->findCoopMission(mapName) != nullptr;
+}

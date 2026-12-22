@@ -31,10 +31,18 @@ else()
     set(MSVC_CRT_STATIC OFF)
 endif()
 
+# Warpzone: Windows' own BCrypt on Windows (no OpenSSL to cross-build for the
+# MSVC ABI); OpenSSL everywhere else, as before.
+if(VCPKG_TARGET_IS_WINDOWS)
+    set(GNS_CRYPTO BCrypt)
+else()
+    set(GNS_CRYPTO OpenSSL)
+endif()
+
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"
     OPTIONS
-        -DUSE_CRYPTO=OpenSSL
+        -DUSE_CRYPTO=${GNS_CRYPTO}
         -DBUILD_STATIC_LIB=${BUILD_STATIC_LIB}
         -DBUILD_SHARED_LIB=${BUILD_SHARED_LIB}
         -DMSVC_CRT_STATIC=${MSVC_CRT_STATIC}

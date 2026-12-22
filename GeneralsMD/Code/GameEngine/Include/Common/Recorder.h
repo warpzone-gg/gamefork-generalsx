@@ -109,12 +109,28 @@ public:
 	static Bool replayMatchesGameVersion(const ReplayHeader& header); ///< Returns true if the playback is a valid playback file for this version.
 	AsciiString getCurrentReplayFilename();			///< valid during playback only
 	UnsignedInt getPlaybackFrameCount() const { return m_playbackFrameCount; }			///< valid during playback only
+	void detachPlayback();														///< Warpzone: stop reading the replay, the game plays on (resume from a replay)
 	void stopPlayback();															///< Stops playback.  Its fine to call this even if not playing back a file.
 	Bool simulateReplay(AsciiString filename);
 #if defined(RTS_DEBUG)
 	Bool analyzeReplay( AsciiString filename );
 #endif
 	Bool isPlaybackInProgress() const;
+
+	// Warpzone: a separate RecorderClass reads another client's recording of the running game as a
+	// command feed, so a rejoining player can simulate up to the live frame (see Network catch-up).
+	Bool openCatchUpFeed(const AsciiString& path, AsciiString& gameOptions);
+	void appendCatchUpFrame(UnsignedInt frame);	///< append the recorded commands of this frame to TheCommandList
+	void closeCatchUpFeed();
+	AsciiString getRecordingPath() const;				///< the file written in record mode (empty if none)
+
+	// Warpzone: live feed. A spectator plays another machine's recording while it grows
+	// (WarpzoneSpectate): the logic runs a frame only once all its commands are in the file.
+	void setLiveFeed(Bool on);																///< before playbackFile()
+	void setLiveFeedState(UnsignedInt safeBytes, UnsignedInt safeFrame, Bool ended);	///< bytes of the file holding every frame below safeFrame
+	Bool isLiveFeed() const { return m_liveFeed && isPlaybackMode(); }
+	Bool liveFrameReady() const;												///< FALSE: the logic waits for the stream
+	UnsignedInt liveFramesBehind() const;										///< frames the stream is ahead of the logic
 
 public:
 	void handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool fromPlayback);
@@ -206,6 +222,17 @@ protected:
 	Bool m_wasDesync;
 
 	Bool m_doingAnalysis;
+	Bool m_isCatchUpFeed;
+	Bool m_liveFeed;
+	Bool m_liveEnded;
+	Bool m_liveWaiting;																///< the next frame number is past m_liveOpenSize
+	UnsignedInt m_liveSafeBytes;
+	UnsignedInt m_liveSafeFrame;
+	UnsignedInt m_liveOpenSize;														///< file size when m_file was opened
+	UnsignedInt m_livePos;
+	UnsignedInt m_liveLastFrame;
+	AsciiString m_livePath;
+	void liveReopen();
 	Bool m_archiveReplays;														///< if true, each replay is archived to the replay archive folder after recording
 
 	GameMode m_originalGameMode; // valid in replays

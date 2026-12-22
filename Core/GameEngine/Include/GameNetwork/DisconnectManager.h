@@ -57,6 +57,10 @@ public:
 
 	void voteForPlayerDisconnect(Int slot, ConnectionManager *conMgr);
 
+	// Warpzone rejoin: the slot is back; it gets graceMs before the disconnect timeout can drop it again.
+	void playerRejoined(Int slot, ConnectionManager *conMgr, UnsignedInt graceMs);
+	void sendKeepAliveNow(ConnectionManager *conMgr) { sendKeepAlive(conMgr); }
+
 	// For disconnect blame assignment
 	UnsignedInt getPingFrame();
 	Int getPingsSent();
@@ -108,6 +112,7 @@ protected:
 	time_t m_lastKeepAliveSendTime;
 
 	time_t m_playerTimeouts[MAX_SLOTS - 1];
+	time_t m_rejoinGraceUntil[MAX_SLOTS - 1];	///< Warpzone: timeouts of a rejoining slot do not start before this time.
 	time_t m_packetRouterTimeout;
 
 	DisconnectVoteStruct m_playerVotes[MAX_SLOTS][MAX_SLOTS];

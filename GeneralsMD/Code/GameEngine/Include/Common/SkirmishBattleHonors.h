@@ -57,6 +57,12 @@ public:
 	void setLosses(Int val);
 	Int getLosses() const;
 
+	// Warpzone: the player's skirmish Elo against the rated AI levels (Common/BotRatings.h)
+	void setRating(Int val);
+	Int getRating() const;
+	void setRatedGames(Int val);
+	Int getRatedGames() const;
+
 	void setWinStreak(Int val);
 	Int getWinStreak() const;
 

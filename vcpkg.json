@@ -11,7 +11,7 @@
     },
     {
       "name": "fontconfig",
-      "platform": "!windows"
+      "platform": "!windows & !android"
     },
     {
       "name": "curl",
@@ -19,7 +19,7 @@
     },
     {
       "name": "gamenetworkingsockets",
-      "platform": "!osx"
+      "platform": "!osx & !android"
     },
     "stb"
   ],

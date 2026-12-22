@@ -36,6 +36,12 @@ size_t wcsnlen(const unichar *str, size_t maxlen);
 template<typename T> size_t strlcpy_t(T *dst, const T *src, size_t dstsize);
 template<typename T> size_t strlcat_t(T *dst, const T *src, size_t dstsize);
 
+#if defined(GENERALSX_DECLARE_STRLCPY) && defined(__cplusplus)
+// Warpzone: libc without strlcpy/strlcat (glibc < 2.38). CompatLib's
+// socket_compat.h defines them (extern "C", weak); declare them the same way.
+extern "C" size_t strlcpy(char *dst, const char *src, size_t dstsize);
+extern "C" size_t strlcat(char *dst, const char *src, size_t dstsize);
+#endif
 size_t strlcpy(char *dst, const char *src, size_t dstsize);
 size_t strlcat(char *dst, const char *src, size_t dstsize);
 #ifndef HAVE_WCSLCPY

@@ -28,6 +28,7 @@
 
 #include "Common/GlobalData.h"
 #include "GameClient/Color.h"
+#include "Common/WarpzonePerf.h"
 #include "W3DDevice/GameClient/W3DParticleSys.h"
 #include "W3DDevice/GameClient/W3DAssetManager.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
@@ -171,6 +172,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 
 		// TheSuperHackers @performance Mauller 16/08/2026 Skip processing particle system if no particles are in view.
 		UnsignedInt particleCount = 0;
+		WarpzonePerf::Scope cullScope(WZ_PERF_ID("p.cull"));
 		for (Particle* vp = sys->getFirstParticle(); vp; vp = vp->m_systemNext)
 		{
 			const Coord3D* pos = vp->getPosition();
@@ -189,6 +191,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			particleCount++;
 		}
 
+		cullScope.stop();
 		// Particle system has no particles on screen
 		if (particleCount == 0)
 			continue;
@@ -337,6 +340,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 
 
 			//RENDER STREAK!
+			WZ_PERF("p.streak");
 			m_streakLine->Render( rinfo );
 			m_onScreenParticleCount += (pointCount - startCount);
 			pointCount = startCount;
@@ -380,6 +384,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			/// @todo lorenzen sez: unimplemented code wastes cpu cycles
 			m_pointGroup->Set_Point_Frame( 0 );
 
+			WZ_PERF("p.volume");
 			m_pointGroup->RenderVolumeParticle( rinfo, volumeParticleDepth);
 			m_onScreenParticleCount += (pointCount - startCount);
 			pointCount = startCount;
@@ -445,6 +450,7 @@ void W3DParticleSystemManager::flushParticleBatch(RenderInfoClass& rinfo, Unsign
 {
 	if (pointCount > 0)
 	{
+		WZ_PERF("p.flush");
 		ShaderClass shader;
 		switch (m_batchShaderType)
 		{

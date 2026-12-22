@@ -60,6 +60,7 @@
 #include "Win32Device/GameClient/Win32Mouse.h"
 #include "Win32Device/Common/Win32GameEngine.h"
 #include "Common/version.h"
+#include "Common/WarpzoneGameSwitch.h"
 #include "BuildVersion.h"
 #include "GeneratedVersion.h"
 #include "resource.h"
@@ -887,6 +888,9 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 		// run the game main loop
 		exitcode = GameMain();
+		// Warpzone: ZERO HOUR in the main menu: the start program starts Zero Hour (WarpzoneGameSwitch.h)
+		if (exitcode == 0 && WarpzoneGameSwitch::requestedExit() > 0)
+			exitcode = WarpzoneGameSwitch::requestedExit();
 
 		delete TheVersion;
 		TheVersion = nullptr;

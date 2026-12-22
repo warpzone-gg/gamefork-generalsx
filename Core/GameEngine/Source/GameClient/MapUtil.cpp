@@ -62,6 +62,7 @@ static std::set<std::string> s_failedMapLookups;
 #include "GameClient/Shell.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetListBox.h"
+#include "Common/WarpzoneMods.h"
 #include "GameClient/MapUtil.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/FPUControl.h"
@@ -478,6 +479,17 @@ void MapCache::updateCache()
 		}
 	}
 #endif
+
+	// Warpzone: loose maps of the active Warpzone mods (<mod>/Maps/<name>/<name>.map).
+	for (const WarpzoneMods::Mod &m : WarpzoneMods::active())
+	{
+		AsciiString modMaps = m.dir;
+		modMaps.concat("Maps");
+		if (TheLocalFileSystem->doesFileExist(modMaps.str()))
+		{
+			loadMapsFromDisk(modMaps, FALSE);
+		}
+	}
 
 	// Load standard maps from map cache last.
 	// This overwrites matching user maps to prevent munkees getting rowdy :)

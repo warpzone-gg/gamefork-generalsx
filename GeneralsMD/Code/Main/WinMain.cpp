@@ -31,6 +31,8 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
+#include "Common/WarpzoneSplit.h"
+#include "Common/WarpzoneGameSwitch.h"
 #include <windows.h>
 #include <stdlib.h>
 #include <crtdbg.h>
@@ -565,8 +567,8 @@ LRESULT CALLBACK WndProc( HWND hWnd, UINT message,
 				if( TheWin32Mouse == nullptr )
 					return 0;
 
-				// ignore when window is not active
-				if( !isWinMainActive )
+				// ignore when window is not active (split screen: every window follows the mouse)
+				if( !isWinMainActive && !WarpzoneSplit::active() )
 					return 0;
 
 				Int x = (Int)LOWORD( lParam );
@@ -916,6 +918,12 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 		// run the game main loop
 		exitcode = GameMain();
+		// Warpzone: SPLIT SCREEN / ONE SCREEN: the start program restarts us (WarpzoneSplit.h)
+		if (exitcode == 0 && WarpzoneSplit::requestedPlayers() > 0)
+			exitcode = WarpzoneSplit::EXIT_BASE + WarpzoneSplit::requestedPlayers();
+		// Warpzone: GENERALS in the main menu: the start program starts the base game (WarpzoneGameSwitch.h)
+		if (exitcode == 0 && WarpzoneGameSwitch::requestedExit() > 0)
+			exitcode = WarpzoneGameSwitch::requestedExit();
 
 		delete TheVersion;
 		TheVersion = nullptr;

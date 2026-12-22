@@ -53,6 +53,7 @@ DisconnectManager::DisconnectManager()
 	m_packetRouterTimeout = 0;
 	for( i = 0; i < MAX_SLOTS -1; ++i) {
 		m_playerTimeouts[i] = 0;
+		m_rejoinGraceUntil[i] = 0;
 	}
 
 	for( i = 0; i < MAX_SLOTS; ++i) {
@@ -541,6 +542,9 @@ void DisconnectManager::resetPlayerTimeouts(ConnectionManager *conMgr) {
 
 void DisconnectManager::resetPlayerTimeout(Int slot) {
 	m_playerTimeouts[slot] = timeGetTime();
+	// Warpzone: a rejoining player loads the map and catches up first.
+	if (m_rejoinGraceUntil[slot] > m_playerTimeouts[slot])
+		m_playerTimeouts[slot] = m_rejoinGraceUntil[slot];
 }
 
 void DisconnectManager::resetPacketRouterTimeout() {
@@ -824,5 +828,25 @@ void DisconnectManager::resetPlayersVotes(Int playerID, UnsignedInt frame, Conne
 	Int transSlot = translatedSlotPosition(playerID, conMgr->getLocalPlayerID());
 	if (transSlot != -1) {
 		TheDisconnectMenu->updateVotes(transSlot, numVotes);
+	}
+}
+
+// Warpzone: a dropped player rejoins the running game (see ConnectionManager::readdPlayer).
+void DisconnectManager::playerRejoined(Int slot, ConnectionManager *conMgr, UnsignedInt graceMs) {
+	if ((slot < 0) || (slot >= MAX_SLOTS)) {
+		return;
+	}
+	for (Int i = 0; i < MAX_SLOTS; ++i) {
+		m_playerVotes[slot][i].vote = FALSE;
+		m_playerVotes[slot][i].frame = 0;
+	}
+	m_disconnectFrames[slot] = 0;
+	m_disconnectFramesReceived[slot] = FALSE;
+
+	Int transSlot = translatedSlotPosition(slot, conMgr->getLocalPlayerID());
+	if (transSlot != -1) {
+		m_rejoinGraceUntil[transSlot] = timeGetTime() + graceMs;
+		resetPlayerTimeout(transSlot);
+		TheDisconnectMenu->setPlayerName(transSlot, conMgr->getPlayerName(slot));
 	}
 }

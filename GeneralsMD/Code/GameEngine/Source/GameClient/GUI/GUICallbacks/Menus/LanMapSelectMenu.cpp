@@ -29,6 +29,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/WarpzoneVanilla.h"
 
 #include "Common/GameEngine.h"
 #include "Common/NameKeyGenerator.h"
@@ -43,6 +44,8 @@
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameClient/MapUtil.h"
 #include "GameNetwork/GUIUtil.h"
+#include "GameClient/CampaignManager.h"
+#include "GameClient/GameText.h"
 
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -114,6 +117,40 @@ static void NullifyControls()
 }
 
 //-------------------------------------------------------------------------------------------------
+// Warpzone co-op campaign: the campaign missions follow the official maps ("Co-op: USA 1" ...).
+//-------------------------------------------------------------------------------------------------
+static void appendCoopMissions( GameWindow *listbox, AsciiString mapToSelect )
+{
+	if (!listbox || !TheCampaignManager || !TheMapCache || WarpzoneVanilla::active())
+		return;
+	std::vector<AsciiString> maps;
+	TheCampaignManager->getCoopMissionMaps(maps);
+	mapToSelect.toLower();
+	const Int numColumns = GadgetListBoxGetNumColumns( listbox );
+	for (size_t i = 0; i < maps.size(); ++i)
+	{
+		AsciiString lower = maps[i];
+		lower.toLower();
+		MapCache::iterator it = TheMapCache->find(lower);
+		if (it == TheMapCache->end())
+			continue;
+		if (GadgetListBoxGetNumEntries(listbox) >= GadgetListBoxGetListLength(listbox) - 1)
+			GadgetListBoxSetListLength(listbox, GadgetListBoxGetListLength(listbox) * 2);
+		const Int index = GadgetListBoxAddEntryText( listbox, TheCampaignManager->getCoopMissionDisplayName(maps[i]),
+			GameMakeColor(255, 200, 80, 255), -1, numColumns - 1 );
+		if (index < 0)
+			continue;
+		// the map cache's key outlives the listbox (same as populateMapListbox)
+		GadgetListBoxSetItemData( listbox, (void *)(it->first.str()), index );
+		if (lower == mapToSelect)
+		{
+			GadgetListBoxSetSelected( listbox, index );
+			GadgetListBoxSetTopVisibleEntry( listbox, max(0, index - 3) );
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Initialize the MapSelect menu */
 //-------------------------------------------------------------------------------------------------
 void LanMapSelectMenuInit( WindowLayout *layout, void *userData )
@@ -170,6 +207,8 @@ void LanMapSelectMenuInit( WindowLayout *layout, void *userData )
 		if (TheMapCache)
 			TheMapCache->updateCache();
 		populateMapListbox( mapList, usesSystemMapDir, TRUE, TheLAN->GetMyGame()->getMap() );
+		if (usesSystemMapDir)
+			appendCoopMissions( mapList, TheLAN->GetMyGame()->getMap() );
 	}
 }
 
@@ -323,6 +362,7 @@ WindowMsgHandledType LanMapSelectMenuSystem( GameWindow *window, UnsignedInt msg
 				if (TheMapCache)
 					TheMapCache->updateCache();
 				populateMapListbox( mapList, TRUE, TRUE, TheLAN->GetMyGame()->getMap() );
+				appendCoopMissions( mapList, TheLAN->GetMyGame()->getMap() );
 				LANPreferences pref;
 				pref["UseSystemMapDir"] = "yes";
 				pref.write();
@@ -385,7 +425,8 @@ WindowMsgHandledType LanMapSelectMenuSystem( GameWindow *window, UnsignedInt msg
 						TheLAN->GetMyGame()->setMapSize( it->second.m_filesize );
 
 						TheLAN->GetMyGame()->resetStartSpots();
-						TheLAN->GetMyGame()->adjustSlotsForMap(); // BGC- adjust the slots for the new map.
+						if (!isCoopCampaignMap(asciiMap)) // Warpzone: co-op missions keep the slots open for the humans
+							TheLAN->GetMyGame()->adjustSlotsForMap(); // BGC- adjust the slots for the new map.
 					}
 
 

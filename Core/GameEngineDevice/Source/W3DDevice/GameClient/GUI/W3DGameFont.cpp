@@ -55,9 +55,26 @@
 #include "WW3D2/assetmgr.h"
 #include "WW3D2/render2dsentence.h"
 #include "GameClient/GlobalLanguage.h"
+#include "PlatformPaths.h"
 
 namespace
 {
+// Warpzone: on Windows (GDI) the bundled CJK font is registered for this process only, so
+// "Noto Sans SC" resolves like an installed font. FreeType finds it in fonts/ by itself.
+void registerBundledUnicodeFont()
+{
+#if defined(_WIN32)
+	static bool done = false;
+	if (done)
+		return;
+	done = true;
+	const char *names[] = { "notosanssc.otf" };
+	char path[1024];
+	if (Platform::FindLocalFontFile(names, 1, path, sizeof(path)))
+		AddFontResourceExA(path, FR_PRIVATE, nullptr);
+#endif
+}
+
 // GeneralsX @bugfix GitHubCopilot 20/05/2026 Resolve a usable Unicode fallback font on macOS/Linux when localized font names are unavailable.
 // GeneralsX @bugfix GitHubCopilot 29/05/2026 Prevent circular Unicode fallback when the localized unicode family equals the base font family.
 FontCharsClass *LoadUnicodeFallbackFont(Int size, Bool bold, const char *base_name)
@@ -73,9 +90,15 @@ FontCharsClass *LoadUnicodeFallbackFont(Int size, Bool bold, const char *base_na
 	// different family from the base font. This avoids returning a font that lacks Cyrillic coverage
 	// (e.g., Arial on macOS) when a better universal font like "Arial Unicode MS" is available.
 	// GeneralsX @feature felipebraz 26/09/2026 Include Liberation Sans in Unicode fallback candidate list
+	// Warpzone: our own UI text comes in Chinese and Russian too (Core/GameEngine/i18n). The first
+	// candidate with Cyrillic and CJK glyphs wins; fontconfig hands out a substitute for any name
+	// (DejaVu Sans for "Arial Unicode MS" on most Linux systems: no CJK), so the bundled
+	// Noto Sans SC (fonts/notosanssc.otf, also registered for GDI on Windows) follows the
+	// Arial Unicode names. Without one, the first that loads, as before.
 	static const char *kFallbackUnicodeFonts[] = {
 		"Arial Unicode MS",
 		"Arial Unicode",
+		"Noto Sans SC",
 		"Liberation Sans",
 		"Liberation Serif",
 		"Arial",
@@ -87,16 +110,35 @@ FontCharsClass *LoadUnicodeFallbackFont(Int size, Bool bold, const char *base_na
 		"DejaVu Sans"
 	};
 
-	for (const char *font_name : kFallbackUnicodeFonts) {
-		if (base_name != nullptr && strcmp(font_name, base_name) == 0)
-			continue;
-		if (preferred_name != nullptr && strcmp(font_name, preferred_name) == 0)
-			continue;
+	registerBundledUnicodeFont();
+	static const char *s_wideCoverage = nullptr;	// the candidate that had Cyrillic and CJK last time
+	FontCharsClass *first = nullptr;
+	for (int pass = 0; pass < 2; ++pass) {
+		for (const char *font_name : kFallbackUnicodeFonts) {
+			if (pass == 0 && font_name != s_wideCoverage)
+				continue;
+			if (base_name != nullptr && strcmp(font_name, base_name) == 0)
+				continue;
+			if (preferred_name != nullptr && strcmp(font_name, preferred_name) == 0)
+				continue;
 
-		FontCharsClass *font = WW3DAssetManager::Get_Instance()->Get_FontChars(font_name, size, bold);
-		if (font != nullptr) {
-			return font;
+			FontCharsClass *font = WW3DAssetManager::Get_Instance()->Get_FontChars(font_name, size, bold);
+			if (font == nullptr)
+				continue;
+			if (font->Has_Glyph(0x0416) && font->Has_Glyph(0x4E2D)) {	// Zhe, zhong
+				s_wideCoverage = font_name;
+				if (first != nullptr)
+					first->Release_Ref();
+				return font;
+			}
+			if (first == nullptr)
+				first = font;
+			else
+				font->Release_Ref();
 		}
+	}
+	if (first != nullptr) {
+		return first;
 	}
 
 	// Now try the localized preferred name as a last resort (it may load on some platforms)

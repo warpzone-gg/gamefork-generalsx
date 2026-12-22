@@ -963,10 +963,10 @@ void NetPacket::readGameMessageArgumentFromPacket(GameMessageArgumentDataType ty
 		break;
 
 	case ARGUMENTDATATYPE_WIDECHAR:
-		WideChar c;
+		uint16_t c; // Warpzone: UTF-16 on the wire
 		memcpy(&c, data + i, sizeof(c));
 		i += sizeof(c);
-		arg.wChar = c;
+		arg.wChar = (WideChar)c;
 		msg->addArgument(type, arg);
 		break;
 
@@ -1193,8 +1193,12 @@ NetCommandMsg * NetPacket::readDisconnectChatMessage(UnsignedByte *data, Int &i)
 	UnsignedByte length;
 	memcpy(&length, data + i, sizeof(UnsignedByte));
 	++i;
-	memcpy(text, data + i, length * sizeof(WideChar));
-	i += length * sizeof(WideChar);
+	for (Int c = 0; c < length; ++c) { // Warpzone: UTF-16 on the wire
+		uint16_t u;
+		memcpy(&u, data + i + c * sizeof(uint16_t), sizeof(uint16_t));
+		text[c] = (WideChar)u;
+	}
+	i += length * sizeof(uint16_t);
 	text[length] = 0;
 
 	UnicodeString unitext;
@@ -1217,8 +1221,12 @@ NetCommandMsg * NetPacket::readChatMessage(UnsignedByte *data, Int &i) {
 	Int playerMask;
 	memcpy(&length, data + i, sizeof(UnsignedByte));
 	++i;
-	memcpy(text, data + i, length * sizeof(WideChar));
-	i += length * sizeof(WideChar);
+	for (Int c = 0; c < length; ++c) { // Warpzone: UTF-16 on the wire
+		uint16_t u;
+		memcpy(&u, data + i + c * sizeof(uint16_t), sizeof(uint16_t));
+		text[c] = (WideChar)u;
+	}
+	i += length * sizeof(uint16_t);
 	text[length] = 0;
 	memcpy(&playerMask, data + i, sizeof(Int));
 	i += sizeof(Int);

@@ -575,3 +575,26 @@ void PlayerList::assignSlotIndices(const GameInfo& gameInfo)
 		}
 	}
 }
+
+//-----------------------------------------------------------------------------
+// Warpzone co-op campaign: every human slot commands the mission's player; the player's own slot is the
+// lowest human slot (the host).
+void PlayerList::mapCoopSlots(const GameInfo& gameInfo, Player *player)
+{
+	if (!player)
+		return;
+	const Int playerIndex = player->getPlayerIndex();
+	Int firstSlot = -1;
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		const GameSlot* slot = gameInfo.getConstSlot(i);
+		if (!slot || !slot->isHuman())
+			continue;
+		if (firstSlot < 0)
+			firstSlot = i;
+		if (i < ARRAY_SIZE(m_slotToPlayerIndices))
+			m_slotToPlayerIndices[i] = playerIndex;
+	}
+	if (playerIndex >= 0 && playerIndex < ARRAY_SIZE(m_slotIndices))
+		m_slotIndices[playerIndex] = firstSlot;
+}

@@ -64,6 +64,9 @@ class UDP
   UnsignedInt       myIP;
   UnsignedShort       myPort;
   struct       sockaddr_in  addr;
+  // Warpzone: online mode makes this a virtual socket on this port (WarpzoneNet)
+  Bool          m_virtual;
+  UnsignedShort m_vport;
 
  public:
   // These defines specify a system independent way to

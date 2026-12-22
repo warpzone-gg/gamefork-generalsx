@@ -384,6 +384,34 @@ Int GameInfo::getNumNonObserverPlayers() const
 	return numPlayers;
 }
 
+// Warpzone archon mode: every human on archon team N shares the army of the first human (lowest slot) on it.
+Int GameInfo::getArchonCommanderSlot( Int slotNum ) const
+{
+	const GameSlot *slot = getConstSlot(slotNum);
+	if (!slot || !slot->isHuman() || !slot->isArchonTeam() || slot->getPlayerTemplate() == PLAYERTEMPLATE_OBSERVER)
+		return -1;
+	for (Int i=0; i<slotNum; ++i)
+	{
+		const GameSlot *other = getConstSlot(i);
+		if (other && other->isHuman() && other->getTeamSetting() == slot->getTeamSetting() &&
+			other->getPlayerTemplate() != PLAYERTEMPLATE_OBSERVER)
+			return i;
+	}
+	return -1;
+}
+
+Int GameInfo::getNumArmies() const
+{
+	Int numPlayers = 0;
+	for (int i=0; i<MAX_SLOTS; ++i)
+	{
+		if (m_slot[i] && m_slot[i]->isOccupied() && m_slot[i]->getPlayerTemplate() != PLAYERTEMPLATE_OBSERVER &&
+			getArchonCommanderSlot(i) < 0)
+			numPlayers++;
+	}
+	return numPlayers;
+}
+
 Int GameInfo::getMaxPlayers() const
 {
 	if (!TheMapCache)
@@ -1022,7 +1050,7 @@ static AsciiString buildGameInfoAsciiString(const GameInfo& game, const AsciiStr
 				(slot->isAccepted()?'T':'F'),
 				(slot->hasMap()?'T':'F'),
 				slot->getColor(), slot->getPlayerTemplate(),
-				slot->getStartPos(), slot->getTeamNumber(),
+				slot->getStartPos(), slot->getTeamSetting(),
 				slot->getNATBehavior() );
 
 			str.format( "H%s%s", playerNames[i].str(), tmp.str() );
@@ -1038,7 +1066,7 @@ static AsciiString buildGameInfoAsciiString(const GameInfo& game, const AsciiStr
 				c = 'H';
 			str.format("C%c,%d,%d,%d,%d:", c,
 				slot->getColor(), slot->getPlayerTemplate(),
-				slot->getStartPos(), slot->getTeamNumber());
+				slot->getStartPos(), slot->getTeamSetting());
 		}
 		else if (slot && slot->getState() == SLOT_OPEN)
 		{
@@ -1467,7 +1495,7 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 								break;
 							}
 							Int team = atoi(slotValue.str());
-							if (team < -1 || team >= MAX_SLOTS/2)
+							if (team < -1 || team >= MAX_SLOTS) // Warpzone: 4..7 = archon teams
 							{
 								optionsOk = false;
 								DEBUG_LOG(("ParseAsciiStringToGameInfo - team number is invalid, quitting"));
@@ -1611,7 +1639,7 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 								break;
 							}
 							Int team = atoi(slotValue.str());
-							if (team < -1 || team >= MAX_SLOTS/2)
+							if (team < -1 || team >= MAX_SLOTS) // Warpzone: 4..7 = archon teams
 							{
 								optionsOk = false;
 								DEBUG_LOG(("ParseAsciiStringToGameInfo - team number is invalid, quitting"));
@@ -1792,7 +1820,7 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
 		Int playerTemplate=m_slot[slot]->getPlayerTemplate();
 		xfer->xferInt(&playerTemplate);
 
-		Int teamNumber=m_slot[slot]->getTeamNumber();
+		Int teamNumber=m_slot[slot]->getTeamSetting();
 		xfer->xferInt(&teamNumber);
 
 		Int origColor=m_slot[slot]->getOriginalColor();

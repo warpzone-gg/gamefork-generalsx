@@ -606,6 +606,7 @@ public:
 		MSG_LOGIC_CRC,															///< CRC from the logic passed around in a network game
 		MSG_SET_MINE_CLEARING_DETAIL,								///< Order selected unit(s) to clear mines
 		MSG_ENABLE_RETALIATION_MODE,								///< Turn retaliation mode on or off.
+		MSG_WZ_PLAYER_REJOIN,												///< Warpzone: a dropped player (slot, IP) rejoins the running game; the AI hands back.
 
 		MSG_BEGIN_DEBUG_NETWORK_MESSAGES = 1900,		///< network messages that exist only in debug/internal builds. all grouped separately.
 
@@ -674,6 +675,8 @@ public:
 	void friend_setPrev(GameMessage* m) { m_prev = m; }
 	void friend_setList(GameMessageList* m) { m_list = m; }
 	void friend_setPlayerIndex(Int i) { m_playerIndex = i; }
+	void friend_setSenderSlot(Int s) { m_wzSenderSlot = s; }
+	Int getSenderSlot() const { return m_wzSenderSlot; }	///< Warpzone: network slot that sent it, -1 = local/replay
 
 private:
 	// friend classes are bad. don't use them. no, really.
@@ -685,6 +688,7 @@ private:
 	Type m_type;										///< The type of this message
 
 	Int m_playerIndex;													///< The Player who issued the command
+	Int m_wzSenderSlot;
 
 	std::vector<GameMessageArgument*> m_argList;						///< This message's arguments
 

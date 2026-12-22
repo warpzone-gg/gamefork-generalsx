@@ -31,6 +31,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/WarpzoneServices.h"
 
 #include "WW3D2/ww3d.h"
 #include "WW3D2/texturefilter.h"
@@ -928,7 +929,13 @@ GlobalData::GlobalData()
 	m_stealthFriendlyOpacity = 0.5f;
 	m_defaultOcclusionDelay = LOGICFRAMES_PER_SECOND * 3;	//default to 3 seconds
 
+#if defined(__ANDROID__)
+	// Warpzone: load the models of everything the factions can build while the map loads; on a
+	// tablet each first appearance of a unit otherwise stalled the game for 30-100 ms (2026-11-28).
+	m_preloadAssets = getenv("CNC_NO_PRELOAD") == nullptr;
+#else
 	m_preloadAssets = FALSE;
+#endif
 	m_preloadEverything = FALSE;
 	m_preloadReport = FALSE;
 
@@ -1019,10 +1026,10 @@ GlobalData::GlobalData()
 	m_useCameraInReplay = FALSE;
 	m_enablePlayerObserver = FALSE;
 
-	m_networkLatencyFontSize = 8;
-	m_renderFpsFontSize = 8;
-	m_systemTimeFontSize = 8;
-	m_gameTimeFontSize = 8;
+	m_networkLatencyFontSize = HUD_DEFAULT_FONT_SIZE;
+	m_renderFpsFontSize = HUD_DEFAULT_FONT_SIZE;
+	m_systemTimeFontSize = HUD_DEFAULT_FONT_SIZE;
+	m_gameTimeFontSize = HUD_DEFAULT_FONT_SIZE;
 	m_playerInfoListFontSize = 8;
 
 	m_showMoneyPerMinute = FALSE;
@@ -1117,6 +1124,14 @@ GlobalData::GlobalData()
 	// Set user data directory based on registry settings instead of INI parameters.
 	// This allows us to localize the leaf name.
 	m_userDataDir = BuildUserDataPathFromRegistry();
+	// Warpzone: settings, saves and replays per Warpzone account (the first account adopts the old folder)
+	{
+		AsciiString accountDir = Warpzone::userDataDir(m_userDataDir);
+		if (accountDir.isNotEmpty())
+			m_userDataDir = accountDir;
+		// the launcher's common display mode (borderless / fullscreen / windowed)
+		m_windowed = Warpzone::commonWindowed(m_windowed);
+	}
 	CreateDirectory(m_userDataDir.str(), nullptr);
 
 	//-allAdvice feature
@@ -1125,6 +1140,13 @@ GlobalData::GlobalData()
 	m_useAlternateMouse = FALSE;
 	// GeneralsX @bugfix Meeseeks 18/06/2026 Default to TRUE to allow right-click drag scrolling under alternate controls by default
 	m_useRightMouseScrollWithAlternateMouse = TRUE;
+	// GeneralsX @feature ClaudeCode 22/11/2026 Hor+ camera projection, opt-in (GeneralsX menu or Options.ini), horizontal fov capped at 70 degrees
+	m_ultrawideHorPlus = FALSE;
+	m_ultrawideMaxHorizontalFOV = 70.0f;
+	// GeneralsX @feature ClaudeCode 22/11/2026 Centred 16:9 UI layout on wider displays, opt-in (GeneralsX menu or Options.ini)
+	m_ultrawideUI = FALSE;
+	// Warpzone: control bar in its authored aspect (Options.ini NativeAspectHUD=no stretches it across the display)
+	m_nativeAspectHUD = TRUE;
 	m_clientRetaliationModeEnabled = TRUE; //On by default.
 	m_doubleClickAttackMove = FALSE;
 
@@ -1266,8 +1288,20 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 
 	// override INI values with user preferences
 	OptionPreferences optionPref;
+	// Warpzone: the launcher's common resolution and volumes, when changed there
+	Warpzone::applyCommonSettings(optionPref);
 	TheWritableGlobalData->m_useAlternateMouse = optionPref.getAlternateMouseModeEnabled();
 	TheWritableGlobalData->m_useRightMouseScrollWithAlternateMouse = optionPref.getRightMouseScrollWithAlternateMouseEnabled();
+	TheWritableGlobalData->m_ultrawideHorPlus = optionPref.getUltrawideHorPlusEnabled();
+	TheWritableGlobalData->m_ultrawideMaxHorizontalFOV = optionPref.getUltrawideMaxHorizontalFOV();
+	// GeneralsX @bugfix ClaudeCode 22/11/2026 The UI layout rect must not change while layouts exist. A map.ini with a
+	// GameData block re-runs this parse as an override load; keep the value the running layouts were built with
+	// (the override copy inherits it) so a choice saved in the GeneralsX menu only applies after a restart.
+	if (ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES)
+	{
+		TheWritableGlobalData->m_ultrawideUI = optionPref.getUltrawideUIEnabled();
+		TheWritableGlobalData->m_nativeAspectHUD = optionPref.getNativeAspectHUDEnabled();
+	}
 	TheWritableGlobalData->m_clientRetaliationModeEnabled = optionPref.getRetaliationModeEnabled();
 	TheWritableGlobalData->m_doubleClickAttackMove = optionPref.getDoubleClickAttackMoveEnabled();
 	TheWritableGlobalData->m_jpegQuality = optionPref.getJpegQuality();

@@ -224,6 +224,9 @@ void ControlBar::showBuildTooltipLayout( GameWindow *cmdButton )
 		populateBuildTooltipLayout(nullptr, cmdButton);
 	}
 	m_buildToolTipLayout->hide(FALSE);
+	// Warpzone: in front of windows created after it (the touch team buttons at the left edge)
+	if( m_buildToolTipLayout->getFirstWindow() != TheWindowManager->winGetWindowList() )
+		m_buildToolTipLayout->bringForward();
 
 	if (useAnimation && TheGlobalData->m_animateWindows)
 	{
@@ -707,6 +710,9 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 		GadgetStaticTextSetText(win, descrip);
 	}
 	m_buildToolTipLayout->hide(FALSE);
+	// Warpzone: in front of windows created after it (the touch team buttons at the left edge)
+	if( m_buildToolTipLayout->getFirstWindow() != TheWindowManager->winGetWindowList() )
+		m_buildToolTipLayout->bringForward();
 }
 
 // ------------------------------------------------------------------------------------------------

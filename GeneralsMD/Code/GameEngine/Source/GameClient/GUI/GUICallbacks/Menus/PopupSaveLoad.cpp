@@ -46,6 +46,7 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/WarpzoneServices.h"
 
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
@@ -722,6 +723,7 @@ WindowMsgHandledType SaveLoadMenuSystem( GameWindow *window, UnsignedInt msg,
 
 					// delete the file
 					DeleteFile( filepath.str() );
+					Warpzone::onSaveDeleted( selectedGameInfo->filename );
 
 					// repopulate the listbox
 					TheGameState->populateSaveGameListbox( listboxGames, currentLayoutType );

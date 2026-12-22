@@ -29,6 +29,8 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/WarpzoneServices.h"
+#include "Common/WarpzoneVanilla.h"
 
 #include "Common/FramePacer.h"
 #include "Common/GameEngine.h"
@@ -56,6 +58,10 @@
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/DisconnectMenu.h"
 #include "GameLogic/ScriptEngine.h"
+#include "Common/GameUtility.h"
+#include "Common/WarpzoneSpectate.h"
+#include "Common/WarpzoneText.h"
+#include "GameNetwork/GameInfo.h"
 
 
 
@@ -83,6 +89,166 @@ static NameKeyType buttonOptions = NAMEKEY_INVALID;
 static NameKeyType buttonSaveLoad = NAMEKEY_INVALID;
 
 extern SkirmishGameInfo *TheChallengeGameInfo;
+
+// Warpzone: resume from a replay. PLAY FROM HERE in a replay's menu turns the replay into a
+// skirmish at the frame it shows: the player being watched becomes yours, the AI plays every
+// other human's side (Player::takeOverByAI, as for a dropped player). Watching nobody: the AI
+// plays every side and you watch on. The game is no longer recorded and counts for nothing.
+static GameWindow *buttonResumeWin = nullptr;
+static NameKeyType buttonResume = NAMEKEY_INVALID;
+
+static Bool canResumeReplay()
+{
+	if (WarpzoneVanilla::active())
+		return FALSE;
+	return TheGameLogic->isInReplayGame() && TheRecorder->isPlaybackMode() && !TheRecorder->isLiveFeed()
+		&& TheRecorder->isMultiplayer() && !WarpzoneSpectate::watching() && !TheGameLogic->isLoadingMap()
+		&& TheVictoryConditions->getEndFrame() == 0;
+}
+
+static Bool playableSide(Player *p)
+{
+	return p != nullptr && p != ThePlayerList->getNeutralPlayer() && !p->isPlayerObserver() && p->getPlayerTemplate() != nullptr
+		&& p->getPlayerTemplate()->isPlayableSide() && p->isPlayerActive();
+}
+
+static void resumeReplayHere()
+{
+	if (!canResumeReplay())
+		return;
+	// the player being watched: observed (player view) or just picked in the observer list
+	Player *seat = TheControlBar->getObservedPlayer();
+	if (seat == nullptr)
+		seat = TheControlBar->getObserverLookAtPlayer();
+	if (!playableSide(seat) || seat->isArchonFollower())
+		seat = nullptr;
+
+	// the replay's setup becomes the skirmish's (saves and the score screen read it)
+	const GameInfo *src = TheRecorder->getGameInfo();
+	if (TheSkirmishGameInfo == nullptr)
+		TheSkirmishGameInfo = NEW SkirmishGameInfo;
+	TheSkirmishGameInfo->init();
+	TheSkirmishGameInfo->clearSlotList();
+	TheSkirmishGameInfo->reset();
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+		if (const GameSlot *slot = src->getConstSlot(i))
+			TheSkirmishGameInfo->setSlot(i, *slot);
+	TheSkirmishGameInfo->setMap(src->getMap());
+	TheSkirmishGameInfo->setMapCRC(src->getMapCRC());
+	TheSkirmishGameInfo->setMapSize(src->getMapSize());
+	TheSkirmishGameInfo->setSeed(src->getSeed());
+	TheSkirmishGameInfo->setStartingCash(src->getStartingCash());
+	TheSkirmishGameInfo->setSuperweaponRestriction(src->getSuperweaponRestriction());
+	const Int seatSlot = seat ? ThePlayerList->getSlotIndex(seat->getPlayerIndex()) : -1;
+	GameSlot *mine = seatSlot >= 0 ? TheSkirmishGameInfo->getSlot(seatSlot) : nullptr;
+	const Bool botSeat = seat && seat->getPlayerType() == PLAYER_COMPUTER;
+	if (mine && botSeat)
+		mine->setState(SLOT_PLAYER, seat->getPlayerDisplayName(), 0x7F00FE01u);	// a bot's seat: now a human's
+	TheSkirmishGameInfo->setLocalIP(mine ? mine->getIP() : 0xFFFFFFFFu);	// watching: no slot of ours
+	TheSkirmishGameInfo->enterGame();
+	TheGameInfo = TheSkirmishGameInfo;
+
+	TheRecorder->detachPlayback();
+	TheGameLogic->setGameMode(GAME_SKIRMISH);
+	Warpzone::setResumedFromReplay(TRUE);
+
+	Int bots = 0;
+	for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		Player *p = ThePlayerList->getNthPlayer(i);
+		if (p != seat && playableSide(p) && p->getPlayerType() == PLAYER_HUMAN && !p->isArchonFollower())
+		{
+			p->takeOverByAI();
+			++bots;
+		}
+	}
+	if (botSeat)
+		seat->setPlayerType(PLAYER_HUMAN, TRUE);	// you take the bot's seat: its AI stops
+	TheInGameUI->hideReplayControls();
+	if (seat)
+		rts::changeLocalPlayer(seat);
+	TheVictoryConditions->localPlayerChanged();
+	fprintf(stderr, "Warpzone: resumed the replay at frame %u as %s, the AI took %d side(s)\n", TheGameLogic->getFrame(),
+		seat ? seat->getPlayerName().str() : "(watching)", bots);
+	TheInGameUI->message(seat
+		? WarpzoneText::get("cnc-resume-playing", L"You play on as { $name }; the AI plays the other sides.", WarpzoneText::Arg("name", seat->getPlayerDisplayName()))
+		: WarpzoneText::get("cnc-resume-watching", L"The AI plays every side on; you watch."));
+}
+
+// the button, made once per menu layout like the stock ones (a copy of RESTART below EXIT)
+static void showResumeButton()
+{
+	if (buttonResumeWin == nullptr && canResumeReplay() && buttonRestartWin && buttonExitWin && buttonOptionsWin)
+	{
+		buttonResume = TheNameKeyGenerator->nameToKey("QuitNoSave.wnd:ButtonWarpzoneResume");
+		GameWindow *like = buttonRestartWin;
+		GameWindow *parent = like->winGetParent();
+		Int px = 0, py = 0, pw = 0, ph = 0, ex, ey, w, h;
+		if (parent)
+		{
+			parent->winGetScreenPosition(&px, &py);
+			parent->winGetSize(&pw, &ph);
+		}
+		buttonExitWin->winGetScreenPosition(&ex, &ey);
+		like->winGetSize(&w, &h);
+		// below the lowest stock button (RETURN TO GAME is under EXIT), one row further (the
+		// smallest distance between two stock buttons), the frame grows to hold it
+		Int lowest = ey;
+		Int ys[4], n = 0;
+		GameWindow *stock[] = { buttonRestartWin, buttonOptionsWin, buttonExitWin, TheWindowManager->winGetWindowFromId(nullptr, buttonReturn) };
+		for (GameWindow *b : stock)
+		{
+			Int bx, by;
+			if (b == nullptr)
+				continue;
+			b->winGetScreenPosition(&bx, &by);
+			lowest = max(lowest, by);
+			ys[n++] = by;
+		}
+		Int step = 0;
+		for (Int i = 0; i < n; ++i)
+			for (Int j = 0; j < n; ++j)
+				if (ys[j] - ys[i] >= h && (step == 0 || ys[j] - ys[i] < step))
+					step = ys[j] - ys[i];
+		if (step < h)
+			step = h + 4;
+		const Int y = lowest - py + step;
+		if (parent && y + h + (step - h) > ph)
+			parent->winSetSize(pw, y + h + (step - h));
+		WinInstanceData inst;
+		inst.init();
+		BitSet(inst.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK);
+		inst.setTooltipText(WarpzoneText::get("cnc-resume-tip", L"Play on from here: the player you watch becomes yours, the AI plays the others (watching nobody: the AI plays every side)"));
+		buttonResumeWin = TheWindowManager->gogoGadgetPushButton(parent, WIN_STATUS_ENABLED | (like->winGetStatus() & WIN_STATUS_IMAGE),
+			ex - px, y, w, h, &inst, nullptr, TRUE);
+		if (buttonResumeWin)
+		{
+			buttonResumeWin->winSetWindowId(buttonResume);
+			for (Int i = 0; i < MAX_DRAW_DATA; ++i)
+			{
+				buttonResumeWin->winSetEnabledImage(i, like->winGetEnabledImage(i));
+				buttonResumeWin->winSetEnabledColor(i, like->winGetEnabledColor(i));
+				buttonResumeWin->winSetEnabledBorderColor(i, like->winGetEnabledBorderColor(i));
+				buttonResumeWin->winSetDisabledImage(i, like->winGetDisabledImage(i));
+				buttonResumeWin->winSetDisabledColor(i, like->winGetDisabledColor(i));
+				buttonResumeWin->winSetDisabledBorderColor(i, like->winGetDisabledBorderColor(i));
+				buttonResumeWin->winSetHiliteImage(i, like->winGetHiliteImage(i));
+				buttonResumeWin->winSetHiliteColor(i, like->winGetHiliteColor(i));
+				buttonResumeWin->winSetHiliteBorderColor(i, like->winGetHiliteBorderColor(i));
+			}
+			buttonResumeWin->winSetEnabledTextColors(like->winGetEnabledTextColor(), like->winGetEnabledTextBorderColor());
+			buttonResumeWin->winSetDisabledTextColors(like->winGetDisabledTextColor(), like->winGetDisabledTextBorderColor());
+			buttonResumeWin->winSetHiliteTextColors(like->winGetHiliteTextColor(), like->winGetHiliteTextBorderColor());
+			if (like->winGetFont())
+				buttonResumeWin->winSetFont(like->winGetFont());
+		}
+	}
+	if (buttonResumeWin)
+	{
+		GadgetButtonSetText(buttonResumeWin, WarpzoneText::get("cnc-resume-button", L"PLAY FROM HERE"));
+		buttonResumeWin->winHide(!canResumeReplay());
+	}
+}
 
 static void initGadgetsFullQuit()
 {
@@ -125,6 +291,7 @@ void destroyQuitMenu()
 		deleteInstance(fullQuitMenuLayout);
 		fullQuitMenuLayout = nullptr;
 	}
+	buttonResumeWin = nullptr;	// a child of the layout below
 	if(noSaveLoadQuitMenuLayout)
 	{
 		noSaveLoadQuitMenuLayout->destroyWindows();
@@ -133,6 +300,7 @@ void destroyQuitMenu()
 	}
 	quitMenuLayout = nullptr;
 	isVisible = FALSE;
+	Warpzone::warpMenuClosed();
 
 	TheInGameUI->setQuitMenuVisible(FALSE);
 }
@@ -269,6 +437,7 @@ void HideQuitMenu()
 
 	TheInGameUI->setQuitMenuVisible( FALSE );
 	isVisible = FALSE;
+	Warpzone::warpMenuClosed();
 	if (quitConfirmationWindow)
 		TheWindowManager->winDestroy(quitConfirmationWindow);
 	quitConfirmationWindow = nullptr;
@@ -331,6 +500,7 @@ void ToggleQuitMenu()
 	{
 
 		isVisible = FALSE;
+		Warpzone::warpMenuClosed();
 
 		if (quitConfirmationWindow)
 			TheWindowManager->winDestroy(quitConfirmationWindow);
@@ -369,6 +539,7 @@ void ToggleQuitMenu()
 				noSaveLoadQuitMenuLayout = TheWindowManager->winCreateLayout( "Menus/QuitNoSave.wnd" );
 			quitMenuLayout = noSaveLoadQuitMenuLayout;
 			initGadgetsNoSaveQuit();
+			showResumeButton();
 			TheTransitionHandler->remove("QuitNoSave");
 			TheTransitionHandler->setGroup("QuitNoSave");
 		}
@@ -418,6 +589,8 @@ void ToggleQuitMenu()
 			if (TheGameLogic->isInSkirmishGame() == TRUE) {
 				TheGameLogic->setGamePaused(TRUE);
 			}
+			if (Warpzone::resumedFromReplay())
+				buttonRestartWin->winEnable(FALSE);	// played on from a replay: there is no start to go back to
 
 			if ((!ThePlayerList->getLocalPlayer()->isPlayerActive() || TheVictoryConditions->isLocalAlliedVictory()) &&
 						(TheGameLogic->isInSkirmishGame() == FALSE))
@@ -446,6 +619,13 @@ void ToggleQuitMenu()
 		HideInGameChat();
 		TheControlBar->hidePurchaseScience();
 		isVisible = TRUE;
+
+		// Warpzone warp mode: this is the warp menu (summary, players, switch game)
+		if (Warpzone::isWarp() && quitMenuLayout == fullQuitMenuLayout)
+		{
+			GameWindow *returnWin = TheWindowManager->winGetWindowFromId( nullptr, buttonReturn );
+			Warpzone::warpMenuOpened(returnWin, buttonRestartWin, buttonSaveLoadWin, buttonOptionsWin, buttonExitWin);
+		}
 	}
 
 	TheInGameUI->setQuitMenuVisible(isVisible);
@@ -477,12 +657,39 @@ WindowMsgHandledType QuitMenuSystem( GameWindow *window, UnsignedInt msg,
 
 		}
 
+		// Warpzone warp menu: takes the keyboard focus for its hotkeys (M, G, Q)
+		case GWM_INPUT_FOCUS:
+		{
+			if (mData1 == TRUE && Warpzone::isWarp())
+				*(Bool *)mData2 = TRUE;
+			break;
+		}
+
 		//---------------------------------------------------------------------------------------------
 		case GBM_SELECTED:
 		{
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
 
+			// Warpzone warp menu: its own actions on these buttons
+			if (Warpzone::isWarp())
+			{
+				Int which = -1;
+				if (controlID == buttonReturn) which = 0;
+				else if (controlID == buttonRestart) which = 1;
+				else if (controlID == buttonSaveLoad) which = 2;
+				else if (controlID == buttonOptions) which = 3;
+				else if (controlID == buttonExit) which = 4;
+				if (which >= 0 && Warpzone::warpMenuButton(which))
+					break;
+			}
+
+			if( buttonResumeWin && controlID == buttonResume )
+			{
+				ToggleQuitMenu();
+				resumeReplayHere();
+				break;
+			}
       if( controlID == buttonSaveLoad )
       {
 

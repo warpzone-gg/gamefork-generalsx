@@ -38,6 +38,7 @@
 #include "Common/OptionPreferences.h"
 
 #include "GameClient/ClientInstance.h"
+#include "Common/WarpzoneSplit.h"
 #include "GameClient/Display.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/Mouse.h"
@@ -57,14 +58,58 @@ OptionPreferences::~OptionPreferences()
 
 Bool OptionPreferences::loadFromIniFile()
 {
-	if (rts::ClientInstance::getInstanceId() > 1u)
+	Bool ok;
+	if (WarpzoneSplit::sharedUserDir(rts::ClientInstance::getInstanceId()))
 	{
 		AsciiString fname;
 		fname.format("Options_Instance%.2u.ini", rts::ClientInstance::getInstanceId());
-		return load(fname);
+		ok = load(fname);
 	}
+	else
+		ok = load("Options.ini");
 
-	return load("Options.ini");
+#if defined(__ANDROID__)
+	// Warpzone: phone/tablet defaults, applied once (also over an Options.ini from an older
+	// version): GeneralsX's post-processing (bloom + tone mapping, full-screen passes) costs
+	// ~5 ms of GPU time a frame on an Adreno 615 tablet and kept it below 60 fps
+	// (2026-11-28). The GENERALSX menu can turn it on again; that choice is kept.
+	if (find("WarpzoneMobileDefaults") == end())
+	{
+		(*this)["EnablePostProcessing"] = "no";
+		(*this)["WarpzoneMobileDefaults"] = "1";
+	}
+	// Second step (2026-11-30: fights dropped below 5 fps on a Galaxy A51): High and above
+	// draw stencil shadow volumes: 2-12 ms of CPU a frame (more units, more cost) and more of the
+	// 100-400 ms GPU stalls on a Mali-G72. Medium (2D shadows, 1500 particles, full textures):
+	// 47-60 fps in the 5 s windows of a Hard-vs-Hard fight replay there, 40% fewer stalls.
+	// Low stays Low; Options can raise it again afterwards.
+	if (strcmp(find("WarpzoneMobileDefaults")->second.str(), "2") < 0)
+	{
+		const_iterator lod = find("StaticGameLOD");
+		if (lod == end() || stricmp(lod->second.str(), "Low") != 0)
+			(*this)["StaticGameLOD"] = "Medium";
+		(*this)["WarpzoneMobileDefaults"] = "2";
+	}
+#endif
+
+	// Warpzone: CNC_OPTIONS="Key=Value;Key=Value" overrides entries for this run (device tests,
+	// where the app's Options.ini cannot be edited); they are saved along if the game saves.
+	if (const char *over = getenv("CNC_OPTIONS"))
+	{
+		AsciiString rest(over), item;
+		while (rest.nextToken(&item, ";"))
+		{
+			const char *eq = strchr(item.str(), '=');
+			if (!eq)
+				continue;
+			AsciiString key, value(eq + 1);
+			key.set(item.str(), (Int)(eq - item.str()));
+			key.trim();
+			value.trim();
+			(*this)[key] = value;
+		}
+	}
+	return ok;
 }
 
 WW3D::MultiSampleModeEnum OptionPreferences::getAntiAliasing() const
@@ -184,7 +229,7 @@ Bool OptionPreferences::getArchiveReplaysEnabled() const
 {
 	OptionPreferences::const_iterator it = find("ArchiveReplays");
 	if (it == end())
-		return FALSE;
+		return TRUE; // Warpzone: keep every match by default (ArchiveReplays = no in Options.ini turns it off)
 
 	if (stricmp(it->second.str(), "yes") == 0) {
 		return TRUE;
@@ -214,6 +259,107 @@ Bool OptionPreferences::getRightMouseScrollWithAlternateMouseEnabled() const
 		return TRUE;
 	}
 	return FALSE;
+}
+
+// GeneralsX @feature ClaudeCode 22/11/2026 Hor+ camera projection switch for displays wider than 16:9.
+// The GENERALSX_ULTRAWIDE_HORPLUS environment variable overrides the Options.ini key UltrawideHorPlus.
+Bool OptionPreferences::getUltrawideHorPlusEnabled() const
+{
+	const char *value = getenv("GENERALSX_ULTRAWIDE_HORPLUS");
+	if (value == nullptr || value[0] == '\0')
+	{
+		OptionPreferences::const_iterator it = find("UltrawideHorPlus");
+		if (it == end())
+			return TheGlobalData->m_ultrawideHorPlus;
+
+		value = it->second.str();
+	}
+
+	if (stricmp(value, "no") == 0 || stricmp(value, "0") == 0 || stricmp(value, "false") == 0 || stricmp(value, "off") == 0)
+		return FALSE;
+
+	return TRUE;
+}
+
+void OptionPreferences::setUltrawideHorPlusEnabled(Bool val)
+{
+	(*this)["UltrawideHorPlus"] = val ? "yes" : "no";
+}
+
+// GeneralsX @feature ClaudeCode 22/11/2026 Upper limit in degrees for the Hor+ horizontal field of view.
+// The GENERALSX_ULTRAWIDE_MAX_HFOV environment variable overrides the Options.ini key UltrawideMaxHorizontalFOV.
+Real OptionPreferences::getUltrawideMaxHorizontalFOV() const
+{
+	constexpr const Real minFOV = 50.0f;
+	constexpr const Real maxFOV = 170.0f;
+
+	Real fov = TheGlobalData->m_ultrawideMaxHorizontalFOV;
+
+	const char *value = getenv("GENERALSX_ULTRAWIDE_MAX_HFOV");
+	if (value != nullptr && value[0] != '\0')
+	{
+		fov = (Real)atof(value);
+	}
+	else
+	{
+		OptionPreferences::const_iterator it = find("UltrawideMaxHorizontalFOV");
+		if (it != end())
+			fov = (Real)atof(it->second.str());
+	}
+
+	if (!(fov >= minFOV))
+		fov = minFOV;
+	else if (fov > maxFOV)
+		fov = maxFOV;
+
+	return fov;
+}
+
+void OptionPreferences::setUltrawideMaxHorizontalFOV(Real val)
+{
+	if (!(val >= 50.0f))
+		val = 50.0f;
+	else if (val > 170.0f)
+		val = 170.0f;
+	AsciiString s;
+	s.format("%.1f", val);
+	(*this)["UltrawideMaxHorizontalFOV"] = s;
+}
+
+// GeneralsX @feature ClaudeCode 22/11/2026 Centred 16:9 layout for menus and the HUD on displays wider than 16:9.
+// The GENERALSX_ULTRAWIDE_UI environment variable overrides the Options.ini key UltrawideUI.
+Bool OptionPreferences::getUltrawideUIEnabled() const
+{
+	const char *value = getenv("GENERALSX_ULTRAWIDE_UI");
+	if (value == nullptr || value[0] == '\0')
+	{
+		OptionPreferences::const_iterator it = find("UltrawideUI");
+		if (it == end())
+			return TheGlobalData->m_ultrawideUI;
+
+		value = it->second.str();
+	}
+
+	if (stricmp(value, "no") == 0 || stricmp(value, "0") == 0 || stricmp(value, "false") == 0 || stricmp(value, "off") == 0)
+		return FALSE;
+
+	return TRUE;
+}
+
+void OptionPreferences::setUltrawideUIEnabled(Bool val)
+{
+	(*this)["UltrawideUI"] = val ? "yes" : "no";
+}
+
+// Warpzone: control bar in its authored 4:3 aspect, centred, instead of stretched across the display.
+Bool OptionPreferences::getNativeAspectHUDEnabled() const
+{
+	OptionPreferences::const_iterator it = find("NativeAspectHUD");
+	if (it == end())
+		return TheGlobalData->m_nativeAspectHUD;
+
+	const char *value = it->second.str();
+	return !(stricmp(value, "no") == 0 || stricmp(value, "0") == 0 || stricmp(value, "false") == 0 || stricmp(value, "off") == 0);
 }
 
 Bool OptionPreferences::getRetaliationModeEnabled()
@@ -446,7 +592,15 @@ Int OptionPreferences::getStaticGameDetail()
 {
 	OptionPreferences::const_iterator it = find("StaticGameLOD");
 	if (it == end())
+	{
+#if defined(__ANDROID__)
+		// Warpzone: the detail presets know 2003's desktops, not phones; a phone starts on
+		// Medium (no shadow volumes, 1500 particles). Options can raise it.
+		return STATIC_GAME_LOD_MEDIUM;
+#else
 		return TheGameLODManager->getStaticLODLevel();
+#endif
+	}
 
 	return TheGameLODManager->getStaticGameLODIndex(it->second);
 }
@@ -796,7 +950,7 @@ Int OptionPreferences::getNetworkLatencyFontSize()
 {
 	OptionPreferences::const_iterator it = find("NetworkLatencyFontSize");
 	if (it == end())
-		return 8;
+		return HUD_DEFAULT_FONT_SIZE;
 
 	Int fontSize = atoi(it->second.str());
 	if (fontSize < 0)
@@ -810,7 +964,7 @@ Int OptionPreferences::getRenderFpsFontSize()
 {
 	OptionPreferences::const_iterator it = find("RenderFpsFontSize");
 	if (it == end())
-		return 8;
+		return HUD_DEFAULT_FONT_SIZE;
 
 	Int fontSize = atoi(it->second.str());
 	if (fontSize < 0)
@@ -824,7 +978,7 @@ Int OptionPreferences::getSystemTimeFontSize()
 {
 	OptionPreferences::const_iterator it = find("SystemTimeFontSize");
 	if (it == end())
-		return 8;
+		return HUD_DEFAULT_FONT_SIZE;
 
 	Int fontSize = atoi(it->second.str());
 	if (fontSize < 0)
@@ -838,7 +992,7 @@ Int OptionPreferences::getGameTimeFontSize()
 {
 	OptionPreferences::const_iterator it = find("GameTimeFontSize");
 	if (it == end())
-		return 8;
+		return HUD_DEFAULT_FONT_SIZE;
 
 	Int fontSize = atoi(it->second.str());
 	if (fontSize < 0)

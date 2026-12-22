@@ -1,0 +1,7 @@
+app/jniLibs/
+app/sdl-java/
+app/assets-staged/
+app/build/
+.gradle/
+local.properties
+build/

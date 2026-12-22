@@ -50,6 +50,7 @@
 #include "Common/ArchiveFileSystem.h"
 #include "Common/AsciiString.h"
 #include "Common/PerfTimer.h"
+#include "Common/WarpzoneMods.h"
 
 
 //----------------------------------------------------------------------------
@@ -306,6 +307,15 @@ File * ArchiveFileSystem::openFile(const Char *filename, Int access, FileInstanc
 	if (archive == nullptr)
 		return nullptr;
 
+	// Warpzone: CNC_FILE_LOG=<path> lists every archive entry opened (scripts/warpzone/tabletdata.sh
+	// trims a device test set to what a run really reads)
+	static FILE *s_fileLog = getenv("CNC_FILE_LOG") ? fopen(getenv("CNC_FILE_LOG"), "a") : nullptr;
+	if (s_fileLog)
+	{
+		fprintf(s_fileLog, "%s\n", filename);
+		fflush(s_fileLog);
+	}
+
 	return archive->openFile(filename, access);
 }
 
@@ -416,6 +426,15 @@ Bool ArchiveFileSystem::isModArchive(ArchiveFile *archive, const Char *filename)
 	if (baseName[0] == '!' || baseName[0] == '@')
 	{
 		return TRUE;
+	}
+
+	// Warpzone: archives of the active Warpzone mods.
+	for (const WarpzoneMods::Mod &m : WarpzoneMods::active())
+	{
+		if (archiveName.startsWith(m.dir.str()))
+		{
+			return TRUE;
+		}
 	}
 
 	// 3. Archives loaded explicitly via -mod command line parameter (directory or direct .big).

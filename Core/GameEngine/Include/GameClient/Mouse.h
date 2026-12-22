@@ -294,6 +294,11 @@ public:
 	Bool isCursorCaptured(); ///< true if the mouse is captured in the game window
 
 	// access methods for the mouse data
+	// Warpzone: gamepad support. Events queued here are appended to the device's events in
+	// updateMouseData(); warpOsPointer() moves the OS cursor (the drawn one) along with it.
+	void injectEvent( const MouseIO &io );
+	Bool pollButtonReleased();	///< Warpzone: blocking video loops: read the device, was a button (or a tap) released?
+	virtual void warpOsPointer( Int x, Int y ) {}
 	const MouseIO *getMouseStatus() { return &m_currMouse; }							///< get current mouse status
 
   Int  getCursorTooltipDelay() { return m_tooltipDelay; }
@@ -400,6 +405,9 @@ protected:
 
 	enum { NUM_MOUSE_EVENTS = 256 };
 	MouseIO m_mouseEvents[ NUM_MOUSE_EVENTS ];  ///< for event list
+	enum { NUM_INJECTED_EVENTS = 32 };
+	MouseIO m_injectedEvents[ NUM_INJECTED_EVENTS ];	///< Warpzone: gamepad events for the next update
+	Int m_injectedCount;
 	MouseIO m_currMouse;												///< for current mouse data
 	MouseIO m_prevMouse;												///< for previous mouse data
 

@@ -391,6 +391,10 @@ protected:
 	void disableScript( ScriptAction *pAction );
 	void callSubroutine( ScriptAction *pAction );
 	void checkConditionsForTeamNames(Script *pScript);
+public:
+	/// Warpzone: prepare a script list that was added during the game (AI takeover of a dropped player).
+	void addScriptListDuringGame(ScriptList *pSL);
+protected:
 	Bool evaluateCounter( Condition *pCondition );
 	Bool evaluateFlag( Condition *pCondition );
 	Bool evaluateTimer( Condition *pCondition );

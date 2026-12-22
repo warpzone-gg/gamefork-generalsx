@@ -52,6 +52,7 @@
 
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/GameLogic.h"
+#include "GameNetwork/GameInfo.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectCreationList.h"
@@ -207,9 +208,21 @@ static void doSetRallyPoint( Object *obj, const Coord3D& pos )
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-static Player *getMessagePlayer(GameMessage *msg)
+// Warpzone archon mode: the sender is the slot's own player (its selection, control groups, CRC,
+// quitting); the message player is the one whose army the command acts on.
+static Player *getMessageSender(GameMessage *msg)
 {
 	return ThePlayerList->getNthPlayer( msg->getPlayerIndex() );
+}
+
+static Player *getMessagePlayer(GameMessage *msg)
+{
+	Player *sender = getMessageSender(msg);
+#if !RTS_GENERALS
+	if (sender)
+		return sender->getArchonCommander();
+#endif
+	return sender;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -385,6 +398,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 		return;
 	}
 
+	Player *msgSender = getMessageSender(msg);
 	AIGroupPtr currentlySelectedGroup = nullptr;
 
 	if (isInGame())
@@ -396,9 +410,9 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 				currentlySelectedGroup = TheAI->createGroup(); // can't do this outside a game - it'll cause sync errors galore.
 				CRCGEN_LOG(( "Creating AIGroup %d in GameLogic::logicMessageDispatcher()", currentlySelectedGroup?currentlySelectedGroup->getID():0 ));
 #if RETAIL_COMPATIBLE_AIGROUP
-				msgPlayer->getCurrentSelectionAsAIGroup(currentlySelectedGroup);
+				msgSender->getCurrentSelectionAsAIGroup(currentlySelectedGroup);
 #else
-				msgPlayer->getCurrentSelectionAsAIGroup(currentlySelectedGroup.Peek());
+				msgSender->getCurrentSelectionAsAIGroup(currentlySelectedGroup.Peek());
 #endif
 
 				// We can't issue commands to groups that contain units that don't belong to the issuing player, so pretend like
@@ -784,6 +798,22 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 		case GameMessage::MSG_SET_REPLAY_CAMERA:
 		{
 			onSetReplayCamera(msg);
+			break;
+		}
+		case GameMessage::MSG_WZ_PLAYER_REJOIN:
+		{
+#if !RTS_GENERALS
+			// Warpzone: arguments slot, IP of the rejoining player. Logic and network switch on this frame on every client.
+			const Int slot = msg->getArgument(0)->integer;
+			const UnsignedInt ip = (UnsignedInt)msg->getArgument(1)->integer;
+			Player *rejoining = (slot >= 0 && slot < MAX_SLOTS) ? ThePlayerList->getPlayerFromSlotIndex(slot) : nullptr;
+			if (rejoining)
+			{
+				rejoining->handBackToHuman();
+				if (TheNetwork)
+					TheNetwork->rejoinPlayer(slot, ip);
+			}
+#endif
 			break;
 		}
 		case GameMessage::MSG_CREATE_TEAM0:
@@ -2077,7 +2107,7 @@ bool GameLogic::onReturnToPrison(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curr
 
 bool GameLogic::onCreateSelectedGroup(MAYBE_UNUSED GameMessage *msg)
 {
-	Player *msgPlayer = getMessagePlayer(msg);
+	Player *msgPlayer = getMessageSender(msg);
 	Bool createNewGroup = msg->getArgument( 0 )->boolean;
 	Bool firstObject = TRUE;
 
@@ -2096,7 +2126,7 @@ bool GameLogic::onCreateSelectedGroup(MAYBE_UNUSED GameMessage *msg)
 
 bool GameLogic::onRemoveFromSelectedGroup(MAYBE_UNUSED GameMessage *msg)
 {
-	Player *msgPlayer = getMessagePlayer(msg);
+	Player *msgPlayer = getMessageSender(msg);
 
 	for (Int i = 0; i < msg->getArgumentCount(); ++i) {
 		ObjectID objID = msg->getArgument(i)->objectID;
@@ -2113,7 +2143,7 @@ bool GameLogic::onRemoveFromSelectedGroup(MAYBE_UNUSED GameMessage *msg)
 
 bool GameLogic::onDestroySelectedGroup(MAYBE_UNUSED GameMessage *msg)
 {
-	Player *msgPlayer = getMessagePlayer(msg);
+	Player *msgPlayer = getMessageSender(msg);
 	msgPlayer->setCurrentlySelectedAIGroup(nullptr);
 
 	return true;
@@ -2223,9 +2253,9 @@ bool GameLogic::onRemoveBeacon(MAYBE_UNUSED GameMessage *msg)
 	Player *msgPlayer = getMessagePlayer(msg);
 	AIGroupPtr allSelectedObjects = TheAI->createGroup();
 #if RETAIL_COMPATIBLE_AIGROUP
-	msgPlayer->getCurrentSelectionAsAIGroup(allSelectedObjects); // need to act on all objects, so we can hide teammates' beacons.
+	getMessageSender(msg)->getCurrentSelectionAsAIGroup(allSelectedObjects); // need to act on all objects, so we can hide teammates' beacons.
 #else
-	msgPlayer->getCurrentSelectionAsAIGroup(allSelectedObjects.Peek()); // need to act on all objects, so we can hide teammates' beacons.
+	getMessageSender(msg)->getCurrentSelectionAsAIGroup(allSelectedObjects.Peek()); // need to act on all objects, so we can hide teammates' beacons.
 #endif
 	if( allSelectedObjects )
 	{
@@ -2317,7 +2347,44 @@ bool GameLogic::onSetBeaconText(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curre
 
 bool GameLogic::onSelfDestruct(MAYBE_UNUSED GameMessage *msg)
 {
-	Player *msgPlayer = getMessagePlayer(msg);
+	Player *msgPlayer = getMessageSender(msg);
+
+#if !RTS_GENERALS
+	// Warpzone co-op campaign: all humans play the mission's player; one of them leaving changes nothing.
+	if (isCoopCampaign())
+	{
+		m_shouldValidateCRCs = -1;
+		return true;
+	}
+	// Warpzone archon mode: a follower leaving takes nothing with it, the shared army plays on.
+	if (msgPlayer->isArchonFollower())
+	{
+		msgPlayer->setArchonCommanderIndex(-1);
+		msgPlayer->killPlayer();
+		fprintf(stderr, "Archon: %s left, the shared army plays on (frame %u)\n", msgPlayer->getPlayerName().str(), getFrame());
+		m_shouldValidateCRCs = -1;
+		return true;
+	}
+	// The commander leaving while another human still commands the army: they play on with it.
+	if (msgPlayer->hasArchonFollowers())
+	{
+		fprintf(stderr, "Archon: %s left, the other archon players keep the army (frame %u)\n", msgPlayer->getPlayerName().str(), getFrame());
+		m_shouldValidateCRCs = -1;
+		return true;
+	}
+	// Warpzone: second argument set = the player dropped (disconnect timeout or vote): the AI takes over.
+	// The drop can be announced more than once (timeout and vote); repeats change nothing.
+	if (msg->getArgumentCount() >= 2 && msg->getArgument(1)->boolean)
+	{
+		if (msgPlayer->getPlayerType() == PLAYER_HUMAN)
+			msgPlayer->takeOverByAI();
+		if (msgPlayer->getPlayerType() == PLAYER_COMPUTER)
+		{
+			m_shouldValidateCRCs = -1;
+			return true;
+		}
+	}
+#endif
 
 	if (msg->getArgument(0)->boolean)
 	{
@@ -2368,7 +2435,7 @@ bool GameLogic::onSelfDestruct(MAYBE_UNUSED GameMessage *msg)
 
 bool GameLogic::onSetReplayCamera(MAYBE_UNUSED GameMessage *msg)
 {
-	Player *msgPlayer = getMessagePlayer(msg);
+	Player *msgPlayer = getMessageSender(msg);
 
 	if (TheRecorder->isPlaybackMode() && TheGlobalData->m_useCameraInReplay && TheControlBar->getObserverLookAtPlayer() == msgPlayer)
 	{
@@ -2424,7 +2491,7 @@ bool GameLogic::onSetReplayCamera(MAYBE_UNUSED GameMessage *msg)
 
 bool GameLogic::onCreateTeam(MAYBE_UNUSED GameMessage *msg)
 {
-	Player *msgPlayer = getMessagePlayer(msg);
+	Player *msgPlayer = getMessageSender(msg);
 	msgPlayer->processCreateTeamGameMessage(msg->getType() - GameMessage::MSG_CREATE_TEAM0, msg);
 
 	return true;
@@ -2432,7 +2499,7 @@ bool GameLogic::onCreateTeam(MAYBE_UNUSED GameMessage *msg)
 
 bool GameLogic::onSelectTeam(MAYBE_UNUSED GameMessage *msg)
 {
-	Player *msgPlayer = getMessagePlayer(msg);
+	Player *msgPlayer = getMessageSender(msg);
 	msgPlayer->processSelectTeamGameMessage(msg->getType() - GameMessage::MSG_SELECT_TEAM0);
 
 	return true;
@@ -2440,7 +2507,7 @@ bool GameLogic::onSelectTeam(MAYBE_UNUSED GameMessage *msg)
 
 bool GameLogic::onAddTeam(MAYBE_UNUSED GameMessage *msg)
 {
-	Player *msgPlayer = getMessagePlayer(msg);
+	Player *msgPlayer = getMessageSender(msg);
 	msgPlayer->processAddTeamGameMessage(msg->getType() - GameMessage::MSG_ADD_TEAM0);
 
 	return true;
@@ -2448,7 +2515,7 @@ bool GameLogic::onAddTeam(MAYBE_UNUSED GameMessage *msg)
 
 bool GameLogic::onLogicCrc(MAYBE_UNUSED GameMessage *msg)
 {
-	Player *msgPlayer = getMessagePlayer(msg);
+	Player *msgPlayer = getMessageSender(msg);
 	if (TheNetwork)
 	{
 		if (msgPlayer->getPlayerType() != PLAYER_HUMAN)
@@ -2457,13 +2524,24 @@ bool GameLogic::onLogicCrc(MAYBE_UNUSED GameMessage *msg)
 		}
 
 		// GeneralsX @bugfix felipebraz 05/07/2026 Use pre-computed slot index to avoid string comparisons
-		const Int slotIndex = ThePlayerList->getSlotIndex(msgPlayer->getPlayerIndex());
+		Int slotIndex = ThePlayerList->getSlotIndex(msgPlayer->getPlayerIndex());
+		Int crcKey = msgPlayer->getPlayerIndex();
+		Bool fromLocal = msgPlayer->isLocalPlayer();
+#if !RTS_GENERALS
+		// Warpzone co-op campaign: all humans are one player; their CRCs are told apart by network slot.
+		if (isCoopCampaign() && msg->getSenderSlot() >= 0)
+		{
+			slotIndex = msg->getSenderSlot();
+			crcKey = MAX_PLAYER_COUNT + slotIndex;
+			fromLocal = TheGameInfo && slotIndex == TheGameInfo->getLocalSlotNum();
+		}
+#endif
 		if (slotIndex < 0 || !TheNetwork->isPlayerConnected(slotIndex))
 		{
 			return false;
 		}
 
-		if (msgPlayer->isLocalPlayer())
+		if (fromLocal)
 		{
 #if defined(RTS_DEBUG)
 			// don't even put this in release, cause someone might hack it.
@@ -2480,7 +2558,7 @@ bool GameLogic::onLogicCrc(MAYBE_UNUSED GameMessage *msg)
 		UnsignedInt newCRC = msg->getArgument(0)->integer;
 		//DEBUG_LOG(("Received CRC of %8.8X from %ls on frame %d", newCRC,
 			//msgPlayer->getPlayerDisplayName().str(), m_frame));
-		m_cachedCRCs[msgPlayer->getPlayerIndex()] = newCRC;
+		m_cachedCRCs[crcKey] = newCRC;
 	}
 	else if (TheRecorder && TheRecorder->isPlaybackMode())
 	{

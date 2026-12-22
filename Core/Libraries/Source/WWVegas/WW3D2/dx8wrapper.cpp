@@ -51,6 +51,9 @@
 #endif
 
 #include "dx8wrapper.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 // GeneralsX @build BenderAI 10/02/2026 - Need LoadLibrary/GetProcAddress/FreeLibrary for dynamic loading
 #ifndef _WIN32
 #include "module_compat.h"
@@ -373,6 +376,15 @@ static void Resolve_Present_BackBuffer_Size(int gameW, int gameH, bool isWindowe
 	outW = (UINT)gameW;
 	outH = (UINT)gameH;
 
+#if defined(__ANDROID__)
+	// Warpzone: phones and tablets render below panel size (SDL3Main); a back buffer at game
+	// size lets DXVK scale it once while presenting. A panel-sized one made the pillarbox path
+	// render offscreen, scale into the back buffer and DXVK copy that again: two full-panel
+	// passes a frame (2560x1600 on the test tablet, 2026-11-28).
+	(void)isWindowed;
+	return;
+#endif
+
 #ifndef _WIN32
 	if (!isWindowed) {
 		int windowW = gameW;
@@ -520,6 +532,11 @@ DX8_Stats	 DX8Wrapper::stats;
 void DX8Wrapper::Pillarbox_Process_Resize()
 {
 	if (!D3DDevice) return;
+#if defined(__ANDROID__)
+	// Warpzone: the back buffer stays at game size there (Resolve_Present_BackBuffer_Size);
+	// DXVK follows surface changes and scales while presenting.
+	return;
+#endif
 
 	int physW = 0, physH = 0;
 	float density = 1.0f;
@@ -672,16 +689,28 @@ bool DX8Wrapper::Init(void * hwnd, bool lite)
 #ifdef _WIN32
 		D3D8Lib = LoadLibrary("D3D8.DLL");
 #elif defined(__APPLE__)
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.dylib (macOS)...\n");
+		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.dylib (Apple)...\n");
+		// iOS confines dlopen to the app bundle; bare names don't resolve there, so
+		// load from the embedded Frameworks directory explicitly. macOS keeps the
+		// bare name (resolved via DYLD_LIBRARY_PATH set by run.sh).
+		#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+		D3D8Lib = LoadLibrary("@executable_path/Frameworks/libdxvk_d3d8.0.dylib");
+		#else
 		D3D8Lib = LoadLibrary("libdxvk_d3d8.dylib");
+		#endif
 		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - LoadLibrary result: %p\n", (void*)D3D8Lib);
 		if (D3D8Lib == nullptr) {
 			const char* error = dlerror();
 			fprintf(stderr, "ERROR: DX8Wrapper::Init() - dlerror(): %s\n", error ? error : "unknown");
 		}
 #else
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.so (Linux)...\n");
-		D3D8Lib = LoadLibrary("libdxvk_d3d8.so");
+		// Warpzone: WARPZONE_D3D8_LIB picks the renderer (Android: libdxvk1_d3d8.so, DXVK 1.x on
+		// Vulkan 1.1 for GPUs DXVK 2.x cannot run on, e.g. Mali-G72)
+		const char* d3d8Name = getenv("WARPZONE_D3D8_LIB");
+		if (d3d8Name == nullptr || *d3d8Name == 0)
+			d3d8Name = "libdxvk_d3d8.so";
+		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading %s (Linux)...\n", d3d8Name);
+		D3D8Lib = LoadLibrary(d3d8Name);
 		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - LoadLibrary result: %p\n", (void*)D3D8Lib);
 		if (D3D8Lib == nullptr) {
 			const char* error = dlerror();
@@ -719,6 +748,23 @@ bool DX8Wrapper::Init(void * hwnd, bool lite)
 		if (D3DInterface == nullptr) {
 			fprintf(stderr, "ERROR: DX8Wrapper::Init() - Direct3DCreate8 returned NULL (DXVK failed to create D3D8 interface)\n");
 			Shutdown();
+			return(false);
+		}
+		// Warpzone: DXVK hands out an interface with no adapter when no Vulkan device qualifies
+		// (Android on a Vulkan 1.1 Mali GPU); every adapter call then indexes an empty list.
+		if (D3DInterface->GetAdapterCount() == 0) {
+			fprintf(stderr, "ERROR: DX8Wrapper::Init() - no graphics adapter (DXVK found no suitable Vulkan device)\n");
+			Shutdown();
+#if !defined(_WIN32) && !defined(__APPLE__)
+			// Warpzone: DXVK 2.x wants Vulkan 1.3; DXVK 1.x (libdxvk1_d3d8.so, shipped beside it)
+			// runs on Vulkan 1.1. Try it once before giving up.
+			const char* tried = getenv("WARPZONE_D3D8_LIB");
+			if (tried == nullptr || strcmp(tried, "libdxvk1_d3d8.so") != 0) {
+				fprintf(stderr, "INFO: DX8Wrapper::Init() - retrying with DXVK 1.x (libdxvk1_d3d8.so)\n");
+				setenv("WARPZONE_D3D8_LIB", "libdxvk1_d3d8.so", 1);
+				return Init(hwnd, lite);
+			}
+#endif
 			return(false);
 		}
 		IsInitted = true;
@@ -1502,8 +1548,24 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 		/*
 		** Try to find a mode that matches the user's desired bit-depth.
 		*/
-		Find_Color_And_Z_Mode(ResolutionWidth,ResolutionHeight,BitDepth,&DisplayFormat,
-			&_PresentParameters.BackBufferFormat,&_PresentParameters.AutoDepthStencilFormat);
+		if (!Find_Color_And_Z_Mode(ResolutionWidth,ResolutionHeight,BitDepth,&DisplayFormat,
+			&_PresentParameters.BackBufferFormat,&_PresentParameters.AutoDepthStencilFormat)) {
+			// Warpzone: no display mode of the game's size (phones render below panel size,
+			// SDL3Main): take the desktop's format as windowed mode does. DisplayFormat stayed
+			// UNKNOWN before, so DX8Caps reported no texture format at all and the engine fell
+			// back to 1-bit-alpha textures (black squares, black strip above the control bar
+			// and white button corners on a Galaxy A51, 2026-11-29).
+			D3DDISPLAYMODE desktop_mode;
+			::ZeroMemory(&desktop_mode, sizeof(D3DDISPLAYMODE));
+			D3DInterface->GetAdapterDisplayMode( CurRenderDevice, &desktop_mode );
+			DisplayFormat=_PresentParameters.BackBufferFormat=desktop_mode.Format;
+			if (BitDepth==32 && D3DInterface->CheckDeviceType(0,D3DDEVTYPE_HAL,desktop_mode.Format,D3DFMT_A8R8G8B8,TRUE)==D3D_OK) {
+				_PresentParameters.BackBufferFormat=D3DFMT_A8R8G8B8;
+			}
+			if (!Find_Z_Mode(DisplayFormat,_PresentParameters.BackBufferFormat,&_PresentParameters.AutoDepthStencilFormat)) {
+				_PresentParameters.AutoDepthStencilFormat=D3DFMT_UNKNOWN;
+			}
+		}
 	}
 
 	/*
@@ -3628,7 +3690,13 @@ SurfaceClass * DX8Wrapper::_Get_DX8_Back_Buffer(unsigned int num)
 {
 	DX8_THREAD_ASSERT();
 
-	IDirect3DSurface8 * bb;
+	// GeneralsX @android FadiLabib 07/07/2026 - Initialize bb. DXVK's D3D9
+	// GetBackBuffer can return D3D_OK with *ppBackBuffer == nullptr when the
+	// back buffers were not (re)created (e.g. a swapchain that has no valid
+	// surface yet on Android). Leaving bb uninitialized then read a garbage
+	// stack pointer as a "valid" back buffer, wrapping it and crashing on the
+	// first deref (SIGSEGV in W3DSmudgeManager::ReAcquireResources).
+	IDirect3DSurface8 * bb = nullptr;
 	SurfaceClass *surf=nullptr;
 	DX8CALL(GetBackBuffer(num,D3DBACKBUFFER_TYPE_MONO,&bb));
 	if (bb)

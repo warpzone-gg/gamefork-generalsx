@@ -186,6 +186,30 @@ void Mouse::updateMouseData()
 	} else
 		m_eventsThisFrame = 0;
 
+	// Warpzone: append the gamepad's events after the device's
+	for( Int i = 0; i < m_injectedCount && m_eventsThisFrame < NUM_MOUSE_EVENTS; ++i )
+		m_mouseEvents[ m_eventsThisFrame++ ] = m_injectedEvents[ i ];
+	m_injectedCount = 0;
+
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Warpzone: for loops that block the client (load screen videos): read the device and report a
+	* released button. No messages are made: the click only skips the video. */
+//-------------------------------------------------------------------------------------------------
+Bool Mouse::pollButtonReleased()
+{
+	updateMouseData();
+	Bool released = FALSE;
+	for( Int i = 0; i < m_eventsThisFrame; ++i )
+	{
+		const MouseIO &io = m_mouseEvents[ i ];
+		if( io.leftState == MBS_Up || io.rightState == MBS_Up || io.middleState == MBS_Up )
+			released = TRUE;
+		processMouseEvent( i );	// keep the button states in step, no messages
+	}
+	m_eventsThisFrame = 0;
+	return released;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -489,6 +513,7 @@ Mouse::Mouse()
 	m_minY = 0;
 	m_maxY = 0;
 	m_eventsThisFrame = 0;
+	m_injectedCount = 0;
 
 	m_inputMovesAbsolute = FALSE;
 
@@ -875,7 +900,8 @@ void Mouse::setCursorTooltip( UnicodeString tooltip, Int delay, const RGBColor *
 	if ( !tooltip.isEmpty() && width != m_lastTooltipWidth )
 	{
 		forceRecalc = TRUE;
-		Int widthInPixels = (Int)(TheDisplay->getWidth()*m_tooltipWidth*width);
+		// GeneralsX @feature ClaudeCode 22/11/2026 Tooltip width follows the UI layout rect so tooltips are not twice as wide on 32:9.
+		Int widthInPixels = (Int)(TheDisplay->getUILayoutWidth()*m_tooltipWidth*width);
 		if (widthInPixels < 10)
 		{
 			widthInPixels = 120;
@@ -963,6 +989,13 @@ void Mouse::setMouseText( UnicodeString text,
 
 //-------------------------------------------------------------------------------------------------
 /** Move the mouse to the position */
+//-------------------------------------------------------------------------------------------------
+void Mouse::injectEvent( const MouseIO &io )
+{
+	if( m_injectedCount < NUM_INJECTED_EVENTS )
+		m_injectedEvents[ m_injectedCount++ ] = io;
+}
+
 //-------------------------------------------------------------------------------------------------
 void Mouse::setPosition( Int x, Int y )
 {

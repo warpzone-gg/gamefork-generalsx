@@ -43,6 +43,9 @@
 #include "GameClient/Shell.h"
 #include "Common/CRCDebug.h"
 #include "GameLogic/GameLogic.h"
+#include "GameClient/InGameUI.h"
+#include "GameClient/Drawable.h"
+#include "GameLogic/Object.h"
 
 #include "Common/RandomValue.h"
 
@@ -50,6 +53,7 @@
 #include "GameLogic/ScriptActions.h"
 #include "GameLogic/ScriptEngine.h"
 #include "Common/Recorder.h"
+#include "GameNetwork/WarpzoneRejoin.h"
 #include "GameClient/MessageBox.h"
 
 
@@ -183,7 +187,13 @@ public:
 	virtual Int getPingsSent() override;
 	virtual Int getPingsReceived() override;
 
+	virtual void rejoinPlayer(Int slot, UnsignedInt ip) override;
+	virtual Bool startCatchUp(const RejoinCatchUp &info) override;
+	virtual Bool isCatchingUp() override { return m_catchUpFeed != nullptr; }
+	virtual UnsignedInt getCatchUpEndFrame() override { return m_catchUpEndFrame; }
+
 protected:
+	void updateCatchUp();																						///< Warpzone: feed recorded frames until the live frame
 	void GetCommandsFromCommandList();														///< Remove commands from TheCommandList and put them on the Network command list.
 	void SendCommandsToConnectionManager();												///< Send the new commands to the ConnectionManager
 	Bool AllCommandsReady(UnsignedInt frame);											///< Do we have all the commands for the given frame?
@@ -226,6 +236,11 @@ protected:
 #if defined(RTS_DEBUG)
 	Bool m_networkOn;
 #endif
+
+	// Warpzone rejoin catch-up (rejoiner only)
+	RecorderClass *m_catchUpFeed;
+	UnsignedInt m_catchUpEndFrame;
+	UnsignedInt m_lastCatchUpKeepAlive;
 };
 
 UnsignedInt Network::getPingFrame()
@@ -279,6 +294,9 @@ Network::Network()
 	m_sawCRCMismatch = FALSE;
 	m_conMgr = nullptr;
 	m_messageWindow = nullptr;
+	m_catchUpFeed = nullptr;
+	m_catchUpEndFrame = 0;
+	m_lastCatchUpKeepAlive = 0;
 
 #if defined(RTS_DEBUG)
 	m_networkOn = TRUE;
@@ -298,6 +316,13 @@ Network::~Network()
  */
 Bool Network::deinit()
 {
+	if (m_catchUpFeed)
+	{
+		m_catchUpFeed->closeCatchUpFeed();
+		delete m_catchUpFeed;
+		m_catchUpFeed = nullptr;
+	}
+	WarpzoneRejoin::serviceShutdown();
 	if (m_conMgr)
 	{
 		m_conMgr->destroyGameMessages();
@@ -482,6 +507,31 @@ Bool Network::isTransferCommand(GameMessage *msg) {
 /**
  * Take commands from TheCommandList and give them to the connection manager for transport.
  */
+#if !RTS_GENERALS
+// Warpzone co-op campaign: messages that act on (or depend on) the sender's selection.
+static Bool wzCommandUsesSelection(GameMessage::Type t)
+{
+	switch (t)
+	{
+		case GameMessage::MSG_CREATE_SELECTED_GROUP:
+		case GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND:
+		case GameMessage::MSG_REMOVE_FROM_SELECTED_GROUP:
+		case GameMessage::MSG_DESTROY_SELECTED_GROUP:
+		case GameMessage::MSG_SELECTED_GROUP_COMMAND:
+		case GameMessage::MSG_LOGIC_CRC:
+		case GameMessage::MSG_SET_REPLAY_CAMERA:
+		case GameMessage::MSG_SELF_DESTRUCT:
+		case GameMessage::MSG_WZ_PLAYER_REJOIN:
+		case GameMessage::MSG_CLEAR_GAME_DATA:
+		case GameMessage::MSG_PURCHASE_SCIENCE:
+		case GameMessage::MSG_PLACE_BEACON:
+			return FALSE;
+		default:
+			return TRUE;
+	}
+}
+#endif
+
 void Network::GetCommandsFromCommandList() {
 	GameMessage *msg = TheCommandList->getFirstMessage();
 	GameMessage *next = nullptr;
@@ -489,7 +539,31 @@ void Network::GetCommandsFromCommandList() {
 		next = msg->next();
 		if (isMessageTypeWithinNetworkRange(msg->getType())) {
 			// Is this something we should be sending to the other players?
-			if (m_localStatus == NETLOCALSTATUS_INGAME) {
+			// Warpzone: not while a rejoiner simulates recorded frames (CRCs and input of the past).
+			if (m_localStatus == NETLOCALSTATUS_INGAME && m_catchUpFeed == nullptr) {
+#if !RTS_GENERALS
+				// Warpzone co-op campaign: every human commands the same player, whose logic-side selection
+				// they share. Each command goes out right behind this client's own selection; a frame runs
+				// each sender's commands back to back (NetCommandList sorts by sender), so the command acts
+				// on the units this player has selected.
+				if (TheGameLogic->isCoopCampaign() && wzCommandUsesSelection(msg->getType())) {
+					GameMessage *clear = newInstance(GameMessage)(GameMessage::MSG_DESTROY_SELECTED_GROUP);
+					m_conMgr->sendLocalGameMessage(clear, getExecutionFrame());
+					deleteInstance(clear);
+					const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+					if (selected && !selected->empty()) {
+						GameMessage *sel = newInstance(GameMessage)(GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND);
+						sel->appendBooleanArgument(TRUE);
+						for (DrawableList::const_iterator it = selected->begin(); it != selected->end(); ++it) {
+							const Object *obj = (*it) ? (*it)->getObject() : nullptr;
+							if (obj)
+								sel->appendObjectIDArgument(obj->getID());
+						}
+						m_conMgr->sendLocalGameMessage(sel, getExecutionFrame());
+						deleteInstance(sel);
+					}
+				}
+#endif
 				m_conMgr->sendLocalGameMessage(msg, getExecutionFrame());
 			}
 			TheCommandList->removeMessage(msg); // This does not destroy msg's prev and next pointers, so they should still be valid.
@@ -700,6 +774,10 @@ void Network::processDestroyPlayerCommand(NetDestroyPlayerCommandMsg *msg)
 		const Bool transferAssets = TRUE;
 #endif
 		msg->appendBooleanArgument(transferAssets);
+#if !RTS_GENERALS
+		// Warpzone: a dropped player is not defeated; the AI plays on for them (see Player::takeOverByAI).
+		msg->appendBooleanArgument(TRUE);
+#endif
 		msg->friend_setPlayerIndex(pPlayer->getPlayerIndex());
 		TheCommandList->appendMessage(msg);
 	}
@@ -727,6 +805,14 @@ void Network::update()
 		return;
 	}
 #endif
+
+	if (m_catchUpFeed != nullptr) {
+		updateCatchUp();
+		if (m_catchUpFeed != nullptr) {
+			return;
+		}
+	}
+	WarpzoneRejoin::serviceUpdate();
 
 	GetCommandsFromCommandList(); // Remove commands from TheCommandList and send them to the connection manager.
 	if (m_conMgr != nullptr) {
@@ -1095,4 +1181,77 @@ void Network::notifyOthersOfNewFrame(UnsignedInt frame) {
 	if (m_conMgr != nullptr) {
 		m_conMgr->notifyOthersOfNewFrame(frame);
 	}
+}
+
+// ------------------------------------------------------------------------------------------------
+// Warpzone: rejoining a running game (see GameNetwork/WarpzoneRejoin.h)
+// ------------------------------------------------------------------------------------------------
+
+/** MSG_WZ_PLAYER_REJOIN executed on this frame: the slot is back; its frames up to the live frame are empty. */
+void Network::rejoinPlayer(Int slot, UnsignedInt ip)
+{
+	if (m_conMgr == nullptr || m_catchUpFeed != nullptr || slot == (Int)m_conMgr->getLocalPlayerID()) {
+		return;
+	}
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	const UnsignedInt endFrame = frame + m_runAhead + WZ_REJOIN_MARGIN_FRAMES;
+	m_conMgr->readdPlayer(slot, ip, frame + 1, endFrame, WZ_REJOIN_GRACE_MS);
+	WarpzoneRejoin::onRejoinScheduled(slot, endFrame);
+	fprintf(stderr, "Network::rejoinPlayer - slot %d rejoins, live from frame %u (now %u)\n", slot, endFrame, frame);
+}
+
+/** On the rejoiner, after parseUserList: simulate the recording up to info.endFrame-1, then play live. */
+Bool Network::startCatchUp(const RejoinCatchUp &info)
+{
+	if (m_conMgr == nullptr) {
+		return FALSE;
+	}
+	m_catchUpFeed = NEW RecorderClass;
+	AsciiString options;
+	if (!m_catchUpFeed->openCatchUpFeed(info.logPath, options)) {
+		delete m_catchUpFeed;
+		m_catchUpFeed = nullptr;
+		return FALSE;
+	}
+	m_catchUpEndFrame = info.endFrame;
+	m_runAhead = info.runAhead;
+	m_frameRate = info.frameRate;
+	time_t frameGrouping = ((1000 * m_runAhead) / m_frameRate) / 2;
+	m_conMgr->setFrameGrouping(min(max(frameGrouping, (time_t)1), (time_t)500));
+	m_conMgr->applyRejoinSnapshot(info.packetRouterSlot, info.connectedMask);
+	// Frame infos go out from the live frame on; frames before it are the recording's.
+	m_lastFrameCompleted = info.endFrame - 1;
+	m_lastExecutionFrame = info.endFrame - 1;
+	m_lastCatchUpKeepAlive = 0;
+	return TRUE;
+}
+
+void Network::updateCatchUp()
+{
+	GetCommandsFromCommandList();
+	liteupdate();
+
+	const UnsignedInt now = timeGetTime();
+	if (now - m_lastCatchUpKeepAlive > 500) {
+		m_conMgr->sendDisconnectKeepAlive();
+		m_lastCatchUpKeepAlive = now;
+	}
+
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	if (frame < m_catchUpEndFrame) {
+		if (m_localStatus != NETLOCALSTATUS_PREGAME) {
+			m_catchUpFeed->appendCatchUpFrame(frame);
+		}
+		m_frameDataReady = TRUE;
+		return;
+	}
+
+	// Live from here. Frame data the others sent for frames we simulated must not linger in the ring buffer.
+	m_catchUpFeed->closeCatchUpFeed();
+	delete m_catchUpFeed;
+	m_catchUpFeed = nullptr;
+	const UnsignedInt keep = FRAME_DATA_LENGTH - MAX_FRAMES_AHEAD - 1;
+	m_conMgr->clearStaleFrames(m_catchUpEndFrame > keep ? m_catchUpEndFrame - keep : 0, m_catchUpEndFrame);
+	m_nextFrameTime = 0;
+	fprintf(stderr, "Network::updateCatchUp - caught up, playing live from frame %u\n", frame);
 }

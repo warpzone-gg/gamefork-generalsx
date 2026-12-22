@@ -25,6 +25,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/Recorder.h"
+#include "GameNetwork/GameInfo.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
 #include "Common/PlayerList.h"
@@ -48,6 +49,7 @@
 #include "Common/RandomValue.h"
 #include "Common/CRCDebug.h"
 #include "Common/OptionPreferences.h"
+#include "Common/BotMatch.h"
 #include "Common/version.h"
 #include <Utility/bit_adapter.h>
 
@@ -319,6 +321,15 @@ RecorderClass::RecorderClass()
 	m_fileName.clear();
 	m_currentFilePosition = 0;
 	m_doingAnalysis = FALSE;
+	m_isCatchUpFeed = FALSE;
+	m_liveFeed = FALSE;
+	m_liveEnded = FALSE;
+	m_liveWaiting = FALSE;
+	m_liveSafeBytes = 0;
+	m_liveSafeFrame = 0;
+	m_liveOpenSize = 0;
+	m_livePos = 0;
+	m_liveLastFrame = 0;
 	m_archiveReplays = FALSE;
 	m_nextFrame = 0;
 	m_wasDesync = FALSE;
@@ -402,6 +413,10 @@ void RecorderClass::updatePlayback() {
 		return;
 	}
 
+	// Warpzone: live feed, more of the file has arrived since the last frame number
+	if (m_liveFeed && m_liveWaiting && (m_liveEnded || m_livePos + sizeof(m_nextFrame) <= m_liveSafeBytes))
+		liveReopen();
+
 	if (m_nextFrame == -1) {
 		// This is reached if there are no more commands to be executed.
 		return;
@@ -428,9 +443,25 @@ void RecorderClass::updatePlayback() {
  * Stop the currently running playback. This is probably due either to the user exiting out of the playback or
  * reaching the end of the playback file.
  */
+// Warpzone: resume from a replay. Stops reading the file like stopPlayback, but the game keeps
+// running (QuitMenu's PLAY FROM HERE turns it into a skirmish).
+void RecorderClass::detachPlayback() {
+	m_nextFrame = -1;
+	m_liveFeed = FALSE;
+	m_liveWaiting = FALSE;
+	m_mode = RECORDERMODETYPE_NONE;
+	if (m_file != nullptr) {
+		m_file->close();
+		m_file = nullptr;
+	}
+	m_fileName.clear();
+}
+
 void RecorderClass::stopPlayback() {
 	// GeneralsX @bugfix fbraz3 22/09/2026 Reset playback frame state and mode on termination (#315, #325)
 	m_nextFrame = -1;
+	m_liveFeed = FALSE;
+	m_liveWaiting = FALSE;
 	m_mode = RECORDERMODETYPE_NONE;
 	if (m_file != nullptr) {
 		m_file->close();
@@ -438,10 +469,120 @@ void RecorderClass::stopPlayback() {
 	}
 	m_fileName.clear();
 
-	if (!m_doingAnalysis)
+	if (!m_doingAnalysis && !m_isCatchUpFeed)
 	{
 		TheGameLogic->exitGame();
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// Warpzone: catch-up feed for rejoining a running game.
+//-------------------------------------------------------------------------------------------------
+Bool RecorderClass::openCatchUpFeed(const AsciiString& path, AsciiString& gameOptions)
+{
+	m_isCatchUpFeed = TRUE;
+	ReplayHeader header;
+	if (!readReplayHeader(header, path, TRUE))
+		return FALSE;
+	gameOptions = header.gameOptions;
+
+	Int value = 0;
+	m_file->read(&value, sizeof(value));	// difficulty
+	m_file->read(&m_originalGameMode, sizeof(m_originalGameMode));
+	m_file->read(&value, sizeof(value));	// rank points
+	m_file->read(&value, sizeof(value));	// max fps
+
+	m_nextFrame = 0;
+	readNextFrame();
+	return m_file != nullptr;
+}
+
+void RecorderClass::appendCatchUpFrame(UnsignedInt frame)
+{
+	while (m_file != nullptr && m_nextFrame == frame)
+	{
+		appendNextCommand();
+		readNextFrame();
+	}
+}
+
+void RecorderClass::closeCatchUpFeed()
+{
+	if (m_file != nullptr)
+	{
+		m_file->close();
+		m_file = nullptr;
+	}
+	m_nextFrame = -1;
+}
+
+//-------------------------------------------------------------------------------------------------
+// Warpzone: live feed (spectating). The file is written by WarpzoneSpectate while it plays: frame
+// numbers are read only from the part that was there when m_file was opened (fread does not see
+// what is appended after it reached the end), past that the file is opened again.
+//-------------------------------------------------------------------------------------------------
+void RecorderClass::setLiveFeed(Bool on)
+{
+	m_liveFeed = on;
+	m_liveWaiting = FALSE;
+	m_liveEnded = FALSE;
+	m_liveSafeBytes = 0;
+	m_liveSafeFrame = 0;
+	m_liveOpenSize = 0;
+}
+
+void RecorderClass::setLiveFeedState(UnsignedInt safeBytes, UnsignedInt safeFrame, Bool ended)
+{
+	if (!m_liveFeed)
+		return;
+	m_liveSafeBytes = safeBytes;
+	m_liveSafeFrame = safeFrame;
+	m_liveEnded = ended;
+	if (m_file == nullptr)
+		m_liveOpenSize = safeBytes;	// before playbackFile() opens it
+}
+
+Bool RecorderClass::liveFrameReady() const
+{
+	// until the replay game has started (the shell map runs before it) the logic goes on
+	if (!isLiveFeed() || m_liveEnded || !TheGameLogic->isInReplayGame() || TheGameLogic->isLoadingMap())
+		return TRUE;
+	return TheGameLogic->getFrame() < m_liveSafeFrame;
+}
+
+UnsignedInt RecorderClass::liveFramesBehind() const
+{
+	if (!isLiveFeed() || !TheGameLogic->isInReplayGame() || TheGameLogic->isLoadingMap()
+		|| TheGameInfo == nullptr || TheGameLogic->getFrame() >= m_liveSafeFrame)
+		return 0;
+	return m_liveSafeFrame - TheGameLogic->getFrame();
+}
+
+void RecorderClass::liveReopen()
+{
+	if (m_file != nullptr)
+		m_file->close();
+	m_file = TheFileSystem->openFile(m_livePath.str(), File::READ | File::BINARY, replayBufferBytes);
+	m_liveWaiting = FALSE;
+	if (m_file == nullptr)
+	{
+		m_nextFrame = -1;
+		stopPlayback();
+		return;
+	}
+	m_file->seek(m_livePos, File::START);
+	m_liveOpenSize = m_liveSafeBytes;
+	m_nextFrame = m_liveLastFrame;
+	readNextFrame();
+}
+
+AsciiString RecorderClass::getRecordingPath() const
+{
+	if (m_mode != RECORDERMODETYPE_RECORD || m_file == nullptr || m_fileName.isEmpty())
+		return AsciiString::TheEmptyString;
+	AsciiString path = getReplayDir();
+	path.concat(m_fileName);
+	return path;
 }
 
 /**
@@ -661,6 +802,9 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 
 	DEBUG_LOG(("RecorderClass::startRecording() - diff=%d, mode=%d, FPS=%d", diff, (Int)originalGameMode, maxFPS));
 
+	// Warpzone: the header goes to disk now, a spectator's stream starts with it (WarpzoneSpectate)
+	m_file->flush();
+
 	/*
 	// Write the map name.
 	fprintf(m_file, "%s", (TheGlobalData->m_mapName).str());
@@ -714,6 +858,11 @@ void RecorderClass::stopRecording() {
  */
 void RecorderClass::archiveReplay(AsciiString fileName)
 {
+	// Warpzone: split screen windows all record the same match; the first one keeps it.
+	// Headless bot matches (-botMatch, bot-ladder.py) keep only LastReplay.
+	if (rts::ClientInstance::getInstanceId() > 1u || BotMatch::isActive())
+		return;
+
 	SYSTEMTIME st;
 	GetLocalTime(&st);
 
@@ -728,14 +877,18 @@ void RecorderClass::archiveReplay(AsciiString fileName)
 	if (!sourcePath.endsWith(extension))
 		sourcePath.concat(extension);
 
-	AsciiString destPath = getReplayArchiveDir();
+	// Warpzone: kept in the account's Replays folder itself (not ArchivedReplays), so the
+	// replay menu lists every match next to LastReplay.
+	AsciiString destPath = getReplayDir();
 	TheFileSystem->createDirectory(destPath.str());
 
 	destPath.concat(archiveFileName);
 	destPath.concat(extension);
 
 	if (!CopyFile(sourcePath.str(), destPath.str(), FALSE))
-		DEBUG_LOG(("RecorderClass::archiveReplay: Failed to copy %s to %s", sourcePath.str(), destPath.str()));
+		fprintf(stderr, "[warpzone] replay not kept: copying %s to %s failed\n", sourcePath.str(), destPath.str());
+	else
+		fprintf(stderr, "[warpzone] replay kept: %s\n", destPath.str());
 }
 
 /**
@@ -1243,8 +1396,11 @@ Bool RecorderClass::playbackFile(AsciiString filename)
 	Bool success = readReplayHeader( header, filename, TRUE );
 	if (!success)
 	{
+		m_liveFeed = FALSE;
 		return FALSE;
 	}
+	if (m_liveFeed)
+		m_livePath = header.filename;
 
 #ifdef DEBUG_CRASHING
 	Bool versionStringDiff = header.versionString != TheVersion->getUnicodeVersion();
@@ -1453,6 +1609,20 @@ void RecorderClass::readNextFrame()
 		return;
 	}
 	const UnsignedInt curFrame = m_nextFrame;
+
+	// Warpzone: live feed, the next frame number has not arrived yet
+	if (m_liveFeed && !m_liveEnded)
+	{
+		const Int pos = m_file->position();
+		if (pos < 0 || (UnsignedInt)pos + sizeof(m_nextFrame) > m_liveOpenSize)
+		{
+			m_liveWaiting = TRUE;
+			m_livePos = (UnsignedInt)pos;
+			m_liveLastFrame = curFrame;
+			m_nextFrame = 0xFFFFFFFEu;	// no command before more of the stream is here
+			return;
+		}
+	}
 
 	Int bytesRead = m_file->read(&m_nextFrame, sizeof(m_nextFrame));
 	if (bytesRead == sizeof(m_nextFrame))

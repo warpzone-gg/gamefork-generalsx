@@ -64,6 +64,8 @@ static void drawFramerateBar();
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 
+#include "GameClient/Gamepad.h"
+#include "Common/WarpzoneSplit.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameText.h"
 #include "GameClient/GraphDraw.h"
@@ -121,6 +123,7 @@ static void drawFramerateBar();
 #endif
 
 #include "WinMain.h"
+#include "Common/WarpzonePerf.h"
 
 
 // DEFINE AND ENUMS ///////////////////////////////////////////////////////////
@@ -609,6 +612,65 @@ static void SDL3_CenterWindowOnCurrentDisplay(SDL_Window* window, Int width, Int
 	}
 }
 
+#endif // (SDL helpers)
+
+// Warpzone: split screen (WarpzoneSplit.h): this player's tile of the primary display's work area.
+static bool SplitTile(int &x, int &y, int &w, int &h)
+{
+	int i = 0, n = 0;
+	WarpzoneSplit::parse(i, n);
+	if (i == 0)
+		return false;
+	int ax = 0, ay = 0, aw = 0, ah = 0;
+#ifdef SAGE_USE_SDL3
+	SDL_Rect usable{};
+	const SDL_DisplayID display = SDL_GetPrimaryDisplay();
+	if (display == 0 || !SDL_GetDisplayUsableBounds(display, &usable))
+		return false;
+	ax = usable.x; ay = usable.y; aw = usable.w; ah = usable.h;
+#elif defined(_WIN32)
+	RECT work;
+	if (!SystemParametersInfo(SPI_GETWORKAREA, 0, &work, 0))
+		return false;
+	ax = work.left; ay = work.top; aw = work.right - work.left; ah = work.bottom - work.top;
+#endif
+	if (aw <= 0 || ah <= 0)
+		return false;
+	WarpzoneSplit::tile(i, n, ax, ay, aw, ah, x, y, w, h);
+	return true;
+}
+
+// Warpzone: split screen: put the window (borderless) on its tile
+static void SplitPlaceWindow()
+{
+	int x, y, w, h;
+	if (!SplitTile(x, y, w, h))
+		return;
+#ifdef SAGE_USE_SDL3
+	extern SDL_Window* TheSDL3Window;
+	if (!TheSDL3Window)
+		return;
+	SDL_SetWindowBordered(TheSDL3Window, false);
+	SDL_SetWindowResizable(TheSDL3Window, false);
+	SDL_SetWindowSize(TheSDL3Window, w, h);
+	SDL_SetWindowPosition(TheSDL3Window, x, y);
+	char title[96];
+	snprintf(title, sizeof(title), "Zero Hour - Player %d", WarpzoneSplit::index());
+	SDL_SetWindowTitle(TheSDL3Window, title);
+#elif defined(_WIN32)
+	extern HWND ApplicationHWnd;
+	if (!ApplicationHWnd)
+		return;
+	SetWindowLong(ApplicationHWnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+	SetWindowPos(ApplicationHWnd, HWND_TOP, x, y, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+	char title[96];
+	snprintf(title, sizeof(title), "Zero Hour - Player %d", WarpzoneSplit::index());
+	SetWindowTextA(ApplicationHWnd, title);
+#endif
+	fprintf(stderr, "Warpzone: split screen: player %d of %d at %d,%d %dx%d\n", WarpzoneSplit::index(), WarpzoneSplit::count(), x, y, w, h);
+}
+#ifdef SAGE_USE_SDL3
+
 // GeneralsX @bugfix GitHub Copilot 27/04/2026 Apply SDL3 window sizing/fullscreen only after the final render resolution is known.
 static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, Int renderHeight)
 {
@@ -661,7 +723,10 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 		if (!SDL_SetWindowSize(TheSDL3Window, logicalWidth, logicalHeight)) {
 			fprintf(stderr, "WARNING: SDL_SetWindowSize(%d,%d) failed: %s\n", logicalWidth, logicalHeight, SDL_GetError());
 		}
-		SDL3_CenterWindowOnCurrentDisplay(TheSDL3Window, logicalWidth, logicalHeight);
+		if (WarpzoneSplit::active())
+			SplitPlaceWindow();
+		else
+			SDL3_CenterWindowOnCurrentDisplay(TheSDL3Window, logicalWidth, logicalHeight);
 	}
 
 	if (!windowed) {
@@ -681,12 +746,25 @@ static bool s_filteredDirty = true;
 static void buildFilteredResolutions()
 {
 	s_filteredResolutions.clear();
-	const RenderDeviceDescClass &devDesc = WW3D::Get_Render_Device_Desc(0);
-	const DynamicVectorClass<ResolutionDescClass> &resolutions = devDesc.Enumerate_Resolutions();
 
 	int nativeW = 0, nativeH = 0;
 	float density = 1.0f;
 	DX8Wrapper::GetNativeDisplaySize(nativeW, nativeH, density);
+
+	// GeneralsX @android - Some mobile drivers (e.g. Samsung Xclipse via DXVK)
+	// enumerate zero acceptable display modes, so Enumerate_Devices() adds no
+	// entry to the render-device table. Get_Render_Device_Desc(0) would then
+	// index an empty vector (WWASSERT is a no-op in release) -> SIGSEGV when the
+	// Options menu opens. Fall back to a single native-resolution entry.
+	if (WW3D::Get_Render_Device_Count() <= 0) {
+		if (nativeW > 0 && nativeH > 0)
+			s_filteredResolutions.push_back({nativeW, nativeH, 32});
+		s_filteredDirty = false;
+		return;
+	}
+
+	const RenderDeviceDescClass &devDesc = WW3D::Get_Render_Device_Desc(0);
+	const DynamicVectorClass<ResolutionDescClass> &resolutions = devDesc.Enumerate_Resolutions();
 
 	for (int i = 0; i < resolutions.Count(); i++) {
 		if (!isResolutionSupported(resolutions[i])) continue;
@@ -1055,6 +1133,16 @@ void W3DDisplay::init()
 		WW3D::Set_Screen_UV_Bias( TRUE );  ///< this makes text look good :)
 
 		fprintf(stderr, "[DEBUG-WIN] W3DDisplay::init() - TheGlobalData->m_windowed=%d\n", (int)TheGlobalData->m_windowed);
+		// Warpzone: split screen: windowed at this player's tile size
+		{
+			int sx, sy, sw, sh;
+			if (SplitTile(sx, sy, sw, sh))
+			{
+				TheWritableGlobalData->m_windowed = TRUE;
+				TheWritableGlobalData->m_xResolution = sw;
+				TheWritableGlobalData->m_yResolution = sh;
+			}
+		}
 		setWindowed( TheGlobalData->m_windowed );
 
 		// create a 2D renderer helper
@@ -1147,6 +1235,9 @@ void W3DDisplay::init()
 
 		#ifdef SAGE_USE_SDL3
 		SDL3_ApplyWindowModeForRenderConfig(getWindowed(), getWidth(), getHeight());
+		#else
+		if (WarpzoneSplit::active())
+			SplitPlaceWindow();
 		#endif
 
 		//Check if level was never set and default to setting most suitable for system.
@@ -2360,18 +2451,41 @@ AGAIN:
 				}
 
 				// draw all views of the world
-				drawViews();
+				{
+					WZ_PERF("views");
+					drawViews();
+				}
 
 				// GeneralsX @feature fbraz3 08/10/2026 Apply bloom, HDR tone curve, and FXAA before UI drawing
 				if (TheW3DPostProcess)
 				{
+					WZ_PERF("post");
 					TheW3DPostProcess->endSceneAndApply();
 				}
 
+				// GeneralsX @feature ClaudeCode 22/11/2026 Menus are laid out in the centred UI layout rect on displays wider
+				// than 16:9. Cover the shell map on both sides of that rect so the menu sits between black bars.
+				if (TheGameLogic && TheGameLogic->isInShellGame())
+				{
+					const Int uiOriginX = getUILayoutOriginX();
+					if (uiOriginX > 0)
+					{
+						const UnsignedInt barColor = 0xFF000000;
+						drawFillRect( 0, 0, uiOriginX, m_height, barColor );
+						drawFillRect( uiOriginX + getUILayoutWidth(), 0, m_width - uiOriginX - getUILayoutWidth(), m_height, barColor );
+					}
+				}
+
 				// draw the user interface
-				TheInGameUI->DRAW();
+				{
+					WZ_PERF("ui");
+					TheInGameUI->DRAW();
+				}
 
 				// end of video example code
+
+				// Warpzone: controller button legend
+				Gamepad::instance().drawLegend();
 
 				// draw the mouse
 				if( TheMouse )
@@ -2449,7 +2563,10 @@ AGAIN:
 				}
 #endif
 				// render is all done!
-				WW3D::End_Render();
+				{
+					WZ_PERF("present");
+					WW3D::End_Render();
+				}
 			}
 			else
 			{

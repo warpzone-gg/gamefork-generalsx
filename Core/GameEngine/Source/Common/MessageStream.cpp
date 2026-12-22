@@ -55,6 +55,7 @@ CommandList *TheCommandList = nullptr;
 GameMessage::GameMessage( GameMessage::Type type )
 {
 	m_playerIndex = ThePlayerList->getLocalPlayer()->getPlayerIndex();
+	m_wzSenderSlot = -1;
 	m_type = type;
 	m_list = nullptr;
 }
@@ -648,6 +649,7 @@ const char *GameMessage::getCommandTypeAsString(GameMessage::Type t)
 	CASE_LABEL(MSG_LOGIC_CRC)
 	CASE_LABEL(MSG_SET_MINE_CLEARING_DETAIL)
 	CASE_LABEL(MSG_ENABLE_RETALIATION_MODE)
+	CASE_LABEL(MSG_WZ_PLAYER_REJOIN)
 	CASE_LABEL(MSG_BEGIN_DEBUG_NETWORK_MESSAGES)
 
 #if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)

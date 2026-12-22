@@ -72,7 +72,7 @@ include(cmake/dx8.cmake)
 # Linux/macOS port: Make DXVK headers accessible globally so Core libraries
 # (Debug, WWLib, WWMath, etc.) can access platform compatibility and Windows base types
 if(UNIX)
-    if(APPLE)
+    if(APPLE OR ANDROID)
         include_directories(
             ${dxvk_SOURCE_DIR}/include/native
             ${dxvk_SOURCE_DIR}/include/native/windows

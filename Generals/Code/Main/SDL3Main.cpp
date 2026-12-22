@@ -47,6 +47,7 @@
 #include "Common/GameMemory.h"
 #include "Common/Debug.h"
 #include "Common/version.h"  // GeneralsX @bugfix BenderAI 14/02/2026 Version class + TheVersion extern
+#include "Common/WarpzoneGameSwitch.h"
 #include "SDL3GameEngine.h"
 
 // DXVK WSI
@@ -346,6 +347,9 @@ int main(int argc, char* argv[])
 
 		// Call cross-platform game entry point
 		exitcode = GameMain();
+		// Warpzone: ZERO HOUR in the main menu: the start program starts Zero Hour (WarpzoneGameSwitch.h)
+		if (exitcode == 0 && WarpzoneGameSwitch::requestedExit() > 0)
+			exitcode = WarpzoneGameSwitch::requestedExit();
 
 		fprintf(stderr, "INFO: GameMain() returned with code %d\n", exitcode);
 

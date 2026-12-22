@@ -330,6 +330,7 @@ public:
 	virtual void OnChat( UnicodeString player, UnsignedInt ip,
 											 UnicodeString message, ChatType format ) override;														///< Chat message from someone
 	virtual void OnGameStart() override;																													///< The game is starting
+	Bool startRejoinGame(const struct RejoinCatchUp &info);	///< Warpzone: start the running game we dropped out of and catch up
 	virtual void OnGameStartTimer( Int seconds ) override;
 	virtual void OnGameOptions( UnsignedInt playerIP, Int playerSlot, AsciiString options ) override;	///< Someone sent game options
 	virtual void OnGameCreate( ReturnType ret ) override;																							///< Your game is created

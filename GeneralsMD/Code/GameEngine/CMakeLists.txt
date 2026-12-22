@@ -654,6 +654,12 @@ set(GAMEENGINE_SRC
 #    Source/Common/System/RAMFile.cpp
     Source/Common/System/registry.cpp
     Source/Common/System/SaveGame/GameState.cpp
+    Source/Common/WarpzoneServices.cpp
+    Include/Common/WarpzoneServices.h
+    Source/Common/WarpzoneSpectate.cpp
+    Include/Common/WarpzoneSpectate.h
+    Source/Common/SplitScreen.cpp
+    Include/Common/SplitScreen.h
     Source/Common/System/SaveGame/GameStateMap.cpp
 #    Source/Common/System/Snapshot.cpp
     Source/Common/System/StackDump.cpp
@@ -1195,6 +1201,60 @@ target_link_libraries(z_gameengine PUBLIC
     z_wwvegas
     d3d8lib  # Ensure DirectX8 headers available (Windows SDK or DXVK)
 )
+
+# Warpzone: accounts, cloud saves, warp mode, leaderboards (libwarpzone from the
+# releases of github.com/warpzone-gg/warpzone, unpacked into .state/libwarpzone/ or
+# named by -DWARPZONE_DIR / $WARPZONE_DIR). Without it the hooks are no-ops.
+set(WARPZONE_LIB_VERSION "0.3.80")
+if(WIN32)
+    set(_wz_target "i686-windows-gnu")
+elseif(ANDROID)
+    set(_wz_target "aarch64-linux-android")
+elseif(APPLE)
+    set(_wz_target "universal-apple-darwin")
+else()
+    set(_wz_target "x86_64-linux-gnu")
+endif()
+if(DEFINED ENV{WARPZONE_DIR} AND NOT DEFINED WARPZONE_DIR)
+    set(WARPZONE_DIR "$ENV{WARPZONE_DIR}" CACHE PATH "libwarpzone package")
+endif()
+set(WARPZONE_DIR "${CMAKE_SOURCE_DIR}/.state/libwarpzone/libwarpzone-${WARPZONE_LIB_VERSION}-${_wz_target}" CACHE PATH "libwarpzone package")
+if(NOT WARPZONE_DIR MATCHES "libwarpzone-${WARPZONE_LIB_VERSION}-")
+    # a build directory configured with an older libwarpzone follows the version above
+    set(WARPZONE_DIR "${CMAKE_SOURCE_DIR}/.state/libwarpzone/libwarpzone-${WARPZONE_LIB_VERSION}-${_wz_target}" CACHE PATH "libwarpzone package" FORCE)
+endif()
+file(STRINGS "${CMAKE_SOURCE_DIR}/VERSION" _wz_game_version LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/VERSION")
+if(EXISTS "${WARPZONE_DIR}/include/warpzone.h")
+    message(STATUS "Warpzone: ${WARPZONE_DIR} (game version ${_wz_game_version})")
+    add_library(warpzone_lib INTERFACE)
+    target_include_directories(warpzone_lib INTERFACE "${WARPZONE_DIR}/include")
+    if(WIN32)
+        target_link_libraries(warpzone_lib INTERFACE "${WARPZONE_DIR}/lib/warpzone.lib")
+    elseif(ANDROID)
+        target_link_libraries(warpzone_lib INTERFACE "${WARPZONE_DIR}/lib/libwarpzone.a" log dl m)
+    elseif(APPLE)
+        target_link_libraries(warpzone_lib INTERFACE "${WARPZONE_DIR}/lib/libwarpzone.a" "-framework CoreFoundation" iconv m)
+    else()
+        target_link_libraries(warpzone_lib INTERFACE "${WARPZONE_DIR}/lib/libwarpzone.a" util rt pthread m dl)
+    endif()
+    target_link_libraries(z_gameengine PUBLIC warpzone_lib)
+    target_compile_definitions(z_gameengine PRIVATE RTS_HAS_WARPZONE=1 RTS_WARPZONE_GAME_VERSION="${_wz_game_version}")
+    # Our own UI text in six languages (Core/GameEngine/Source/Common/WarpzoneText.cpp): the
+    # Fluent catalogs Core/GameEngine/i18n/<lang>.ftl, built into the game as string literals.
+    set(_wz_i18n_dir "${CMAKE_SOURCE_DIR}/Core/GameEngine/i18n")
+    set(_wz_i18n_inl "struct WarpzoneTextCatalog { const char *lang; const char *ftl; };\nconst WarpzoneTextCatalog WARPZONE_TEXT_CATALOGS[] = {\n")
+    foreach(_wz_lang en de fr es zh-Hans ru)
+        file(READ "${_wz_i18n_dir}/${_wz_lang}.ftl" _wz_ftl)
+        string(APPEND _wz_i18n_inl "    { \"${_wz_lang}\", R\"wzftl(${_wz_ftl})wzftl\" },\n")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wz_i18n_dir}/${_wz_lang}.ftl")
+    endforeach()
+    string(APPEND _wz_i18n_inl "};\n")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/warpzone_i18n/WarpzoneTextCatalogs.inl" CONTENT "${_wz_i18n_inl}" @ONLY)
+    target_include_directories(z_gameengine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/warpzone_i18n")
+else()
+    message(STATUS "Warpzone: no libwarpzone in ${WARPZONE_DIR}, building without it")
+endif()
 
 target_precompile_headers(z_gameengine PRIVATE
     [["Precompiled/BasePrecomp.h"]] # Must be first

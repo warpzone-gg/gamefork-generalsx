@@ -38,6 +38,11 @@
 // GeneralsX @bugfix felipebraz 20/02/2026 Include Display to get internal resolution for coordinate scaling
 #include "GameClient/Display.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/Image.h"
+#include "Common/WarpzoneSplit.h"
+#include "Common/GlobalData.h"
+#include "WW3D2/texture.h"
+#include "WW3D2/surfaceclass.h"
 // GeneralsX @bugfix BenderAI 22/02/2026 Add SDL3_image for cursor loading
 // SDL3_image now finds system libpng via pkg-config (CMAKE_PREFIX_PATH reordered in cmake/sdl3.cmake)
 #include <SDL3_image/SDL_image.h>
@@ -57,6 +62,7 @@ struct AnimatedCursor {
 	std::array<SDL_Surface*, MAX_2D_CURSOR_ANIM_FRAMES> m_frameSurfaces;
 	int m_frameCount = 0;
 	int m_frameRate = 0; // the time a frame is displayed in 1/60th of a second
+	int m_hotX = 0, m_hotY = 0;	// Warpzone: for the in-frame cursor (split screen)
 
 	~AnimatedCursor()
 	{
@@ -296,6 +302,8 @@ AnimatedCursor* SDL3Mouse::loadCursorFromFile(const char* filepath)
 					if (hot_spot_y < 0) hot_spot_y = 0;
 					if (hot_spot_x >= first_surface->w) hot_spot_x = first_surface->w - 1;
 					if (hot_spot_y >= first_surface->h) hot_spot_y = first_surface->h - 1;
+					cursor->m_hotX = hot_spot_x;
+					cursor->m_hotY = hot_spot_y;
 				}
 
 				// GeneralsX @bugfix felipebraz 28/04/2026 Use SDL native animated cursor to ensure frame playback.
@@ -503,8 +511,78 @@ void SDL3Mouse::setCursor(MouseCursor cursor)
 	m_currentCursor = cursor;
 }
 
+// Warpzone: split screen: the cursor images as textures (first .ani frame, built on first use)
+static Image *s_splitImages[Mouse::NUM_MOUSE_CURSORS][MAX_2D_CURSOR_DIRECTIONS];
+static const Image *splitCursorImage(Int cursor, Int dir)
+{
+	if (s_splitImages[cursor][dir])
+		return s_splitImages[cursor][dir];
+	AnimatedCursor *ac = cursorResources[cursor][dir];
+	if (ac == nullptr || ac->m_frameSurfaces[0] == nullptr)
+		return nullptr;
+	SDL_Surface *argb = SDL_ConvertSurface(ac->m_frameSurfaces[0], SDL_PIXELFORMAT_ARGB8888);
+	if (argb == nullptr)
+		return nullptr;
+	TextureClass *texture = MSGNEW("TextureClass") TextureClass(argb->w, argb->h, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1);
+	SurfaceClass *surface = texture->Get_Surface_Level();
+	if (surface)
+	{
+		int pitch = 0;
+		unsigned char *bits = (unsigned char *)surface->Lock(&pitch);
+		if (bits)
+		{
+			for (int y = 0; y < argb->h; ++y)
+				memcpy(bits + y * pitch, (const unsigned char *)argb->pixels + y * argb->pitch, argb->w * 4);
+			surface->Unlock();
+		}
+		REF_PTR_RELEASE(surface);
+	}
+	Image *image = newInstance(Image);
+	Region2D uv;
+	uv.lo.x = 0.0f; uv.lo.y = 0.0f; uv.hi.x = 1.0f; uv.hi.y = 1.0f;
+	image->setStatus(IMAGE_STATUS_RAW_TEXTURE);
+	image->setRawTextureData(texture);
+	image->setUV(&uv);
+	image->setTextureWidth(argb->w);
+	image->setTextureHeight(argb->h);
+	ICoord2D size;
+	size.x = argb->w;
+	size.y = argb->h;
+	image->setImageSize(&size);
+	SDL_DestroySurface(argb);
+	s_splitImages[cursor][dir] = image;
+	return image;
+}
+
 void SDL3Mouse::draw(void)
 {
+	// Warpzone: split screen: one OS pointer, but every window has its own (pad) cursor, so each
+	// draws its cursor into the frame (the first frame of the cursor's .ani) and the OS one hides
+	if (WarpzoneSplit::active() && TheDisplay)
+	{
+		SDL_HideCursor();
+		// (visibility as the SDL cursor has it: always, the stock game hides it for W3D cursors;
+		// not on loading screens)
+		if (TheGlobalData && TheGlobalData->m_loadScreenRender)
+			return;
+		setCursorDirection(m_currentCursor);
+		MouseCursor cursor = (m_currentCursor > NONE && m_currentCursor < NUM_MOUSE_CURSORS) ? m_currentCursor : ARROW;
+		Int dir = (m_directionFrame >= 0 && m_directionFrame < MAX_2D_CURSOR_DIRECTIONS) ? m_directionFrame : 0;
+		AnimatedCursor *ac = cursorResources[cursor][dir];
+		if (ac == nullptr || ac->m_frameSurfaces[0] == nullptr)
+		{
+			cursor = ARROW;
+			dir = 0;
+			ac = cursorResources[cursor][0];
+		}
+		const Image *image = splitCursorImage(cursor, dir);
+		if (image && ac)
+		{
+			const Int x = m_currMouse.pos.x - ac->m_hotX, y = m_currMouse.pos.y - ac->m_hotY;
+			TheDisplay->drawImage(image, x, y, x + image->getImageWidth(), y + image->getImageHeight());
+		}
+		return;
+	}
 	setCursor(m_currentCursor);
 }
 
@@ -886,6 +964,45 @@ void SDL3Mouse::scaleMouseCoordinates(float rawX, float rawY, Uint32 windowID, i
 
 	scaledX = static_cast<int>(localX * static_cast<float>(internalWidth) / viewportWidth);
 	scaledY = static_cast<int>(localY * static_cast<float>(internalHeight) / viewportHeight);
+}
+
+/**
+ * Warpzone: move the OS pointer (the visible hardware cursor) to a game-resolution position,
+ * the inverse of scaleMouseCoordinates().
+ */
+void SDL3Mouse::warpOsPointer(Int x, Int y)
+{
+	extern SDL_Window* TheSDL3Window;
+	SDL_Window* window = TheSDL3Window;
+	if (!window || !TheDisplay) {
+		return;
+	}
+	int windowWidth = 0, windowHeight = 0;
+	SDL_GetWindowSize(window, &windowWidth, &windowHeight);
+	const int internalWidth = TheDisplay->getWidth();
+	const int internalHeight = TheDisplay->getHeight();
+	if (windowWidth <= 0 || windowHeight <= 0 || internalWidth <= 0 || internalHeight <= 0) {
+		return;
+	}
+	float viewportX = 0.0f, viewportY = 0.0f;
+	float viewportWidth = static_cast<float>(windowWidth);
+	float viewportHeight = static_cast<float>(windowHeight);
+	int pbX, pbY, pbW, pbH;
+	if (TheDisplay->getViewportRect(pbX, pbY, pbW, pbH)) {
+		const float gameAspect = static_cast<float>(internalWidth) / static_cast<float>(internalHeight);
+		const float windowAspect = viewportWidth / viewportHeight;
+		if (windowAspect > gameAspect) {
+			viewportWidth = viewportHeight * gameAspect;
+			viewportX = (static_cast<float>(windowWidth) - viewportWidth) * 0.5f;
+		} else if (windowAspect < gameAspect) {
+			viewportHeight = viewportWidth / gameAspect;
+			viewportY = (static_cast<float>(windowHeight) - viewportHeight) * 0.5f;
+		}
+	}
+	// +0.5: land in the middle of the game pixel so scaling back gives the same position
+	const float wx = viewportX + (static_cast<float>(x) + 0.5f) * viewportWidth / static_cast<float>(internalWidth);
+	const float wy = viewportY + (static_cast<float>(y) + 0.5f) * viewportHeight / static_cast<float>(internalHeight);
+	SDL_WarpMouseInWindow(window, wx, wy);
 }
 
 /**

@@ -29,6 +29,8 @@
 ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/WarpzoneText.h"
+
 
 #include "Common/PlayerTemplate.h"
 #include "Common/GameEngine.h"
@@ -59,6 +61,9 @@
 #include "Common/MultiplayerSettings.h"
 #include "GameClient/GameText.h"
 #include "GameNetwork/GUIUtil.h"
+#include "GameClient/CampaignManager.h"
+#include "GameNetwork/WarpzoneNet.h"
+#include <chrono>
 
 
 extern char *LANnextScreen;
@@ -238,6 +243,36 @@ void StartPressed()
 
 	int i;
 
+	// Warpzone co-op campaign: humans only (they all command the mission's army), at most COOP_CAMPAIGN_MAX_PLAYERS.
+	const Bool isCoop = isCoopCampaignMap(myGame->getMap());
+	if (isCoop)
+	{
+		Int humans = 0;
+		for (i=0; i<MAX_SLOTS; ++i)
+		{
+			const GameSlot *slot = myGame->getConstSlot(i);
+			if (slot && slot->isAI())
+			{
+				if (TheLAN->AmIHost())
+					TheLAN->OnChat(L"SYSTEM", TheLAN->GetLocalIP(), WarpzoneText::get("cnc-coop-humans-only", L"Co-op missions are for human players only: close the army slots."), LANAPI::LANCHAT_SYSTEM);
+				return;
+			}
+			if (slot && slot->isHuman())
+				++humans;
+		}
+		if (humans > COOP_CAMPAIGN_MAX_PLAYERS)
+		{
+			if (TheLAN->AmIHost())
+			{
+				UnicodeString text = WarpzoneText::get("cnc-coop-max-players", L"Co-op missions take at most { $count } players.", WarpzoneText::Arg("count", (Int)COOP_CAMPAIGN_MAX_PLAYERS));
+				TheLAN->OnChat(L"SYSTEM", TheLAN->GetLocalIP(), text, LANAPI::LANCHAT_SYSTEM);
+			}
+			return;
+		}
+	}
+	else
+	{
+
 	int numUsers = 0;
 	int numHumans = 0;
 	for (i=0; i<MAX_SLOTS; ++i)
@@ -253,7 +288,7 @@ void StartPressed()
 
 	// Check for too many players
 	const MapMetaData *md = TheMapCache->findMap( myGame->getMap() );
-	if (!md || md->m_numPlayers < numUsers)
+	if (!md || md->m_numPlayers < myGame->getNumArmies()) // Warpzone: archon followers need no start spot
 	{
 		if (TheLAN->AmIHost())
 		{
@@ -322,6 +357,8 @@ void StartPressed()
 		text.format(TheGameText->fetch("GUI:SandboxMode"));
 			TheLAN->OnChat(L"SYSTEM", TheLAN->GetLocalIP(), text, LANAPI::LANCHAT_SYSTEM);
 	}
+
+	} // !isCoop
 
 	// see if everyone's accepted and count the number of players in the game
 	UnicodeString mapDisplayName;
@@ -575,7 +612,7 @@ static void handleTeamSelection(int index)
 	if (myGame)
 	{
 		LANGameSlot * slot = myGame->getLANSlot(index);
-		if (team == slot->getTeamNumber())
+		if (team == slot->getTeamSetting())
 			return;
 
 		slot->setTeamNumber(team);
@@ -873,7 +910,8 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 			TheLAN->GetMyGame()->setMapCRC( it->second.m_CRC );
 			TheLAN->GetMyGame()->setMapSize( it->second.m_filesize );
 
-			TheLAN->GetMyGame()->adjustSlotsForMap(); // BGC- adjust the slots for the selected map.
+			if (!isCoopCampaignMap(lowerMap)) // Warpzone: co-op missions keep the slots open
+				TheLAN->GetMyGame()->adjustSlotsForMap(); // BGC- adjust the slots for the selected map.
 		}
 
 		//GadgetTextEntrySetText(comboBoxPlayer[0], TheLAN->GetMyName());
@@ -957,6 +995,8 @@ void updateGameOptions()
 		{
 			mapDisplayName.format(L"%hs", getFileName(TheLAN->GetMyGame()->getMap().str()));
 		}
+		if (isCoopCampaignMap(TheLAN->GetMyGame()->getMap()))
+			mapDisplayName = TheCampaignManager->getCoopMissionDisplayName(TheLAN->GetMyGame()->getMap());
 		UnicodeString old = GadgetStaticTextGetText(textEntryMapDisplay);
 		if(old.compare(mapDisplayName) != 0)
 			LanPositionStartSpots();
@@ -1068,10 +1108,92 @@ void LanGameOptionsMenuShutdown( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 /** Lan Game Options menu update method */
 //-------------------------------------------------------------------------------------------------
+// Warpzone ranked: nobody has to click. Guests accept; the host puts the matchmaker's teams
+// together (by the slot names, the players' Warpzone names) and starts once everybody is in.
+static void rankedSetupUpdate()
+{
+	static UnsignedInt s_last = 0;
+	static LANGameInfo *s_started = nullptr;
+	LANGameInfo *game = TheLAN ? TheLAN->GetMyGame() : nullptr;
+	if (!WarpzoneNet::rankedMatch() || game == nullptr)
+	{
+		s_started = nullptr;
+		return;
+	}
+	if (game->isGameInProgress())
+		return;
+	const UnsignedInt now = (UnsignedInt)std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+	if (now - s_last < 1500)
+		return;
+	s_last = now;
+	if (!game->amIHost())
+	{
+		LANGameSlot *me = game->getLocalSlotNum() >= 0 ? game->getLANSlot(game->getLocalSlotNum()) : nullptr;
+		if (me && !me->isAccepted())
+			TheLAN->RequestAccept();
+		return;
+	}
+	if (s_started == game)
+		return;
+	Int humans = 0;
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+		if (game->getLANSlot(i) && game->getLANSlot(i)->isHuman())
+			++humans;
+	if (humans < WarpzoneNet::rankedPlayers())
+		return;
+	// the teams: players the matchmaker named first, the rest fill the smaller team
+	Int team[MAX_SLOTS];
+	Int count[2] = { 0, 0 };
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		LANGameSlot *slot = game->getLANSlot(i);
+		team[i] = -2;
+		if (!slot || !slot->isHuman())
+			continue;
+		const Int t = WarpzoneNet::rankedTeamOf(slot->getName());
+		team[i] = (t == 0 || t == 1) ? t : -1;
+		if (team[i] >= 0)
+			++count[team[i]];
+	}
+	Bool changed = FALSE;
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		if (team[i] == -1)
+		{
+			team[i] = count[0] <= count[1] ? 0 : 1;
+			++count[team[i]];
+		}
+		LANGameSlot *slot = game->getLANSlot(i);
+		if (team[i] >= 0 && slot->getTeamNumber() != team[i])
+		{
+			slot->setTeamNumber(team[i]);
+			changed = TRUE;
+		}
+	}
+	if (changed)
+	{
+		game->resetAccepted();
+		TheLAN->RequestGameOptions(GenerateGameOptionsString(), true);
+		lanUpdateSlotList();
+		return;
+	}
+	for (Int i = 1; i < MAX_SLOTS; ++i)
+	{
+		LANGameSlot *slot = game->getLANSlot(i);
+		if (slot && slot->isHuman() && !slot->isAccepted())
+			return;	// the guests accept by themselves
+	}
+	fprintf(stderr, "Warpzone net: ranked: everybody is in, starting\n");
+	s_started = game;
+	StartPressed();
+}
+
 void LanGameOptionsMenuUpdate( WindowLayout * layout, void *userData)
 {
 	if(LANisShuttingDown && TheShell->isAnimFinished() && TheTransitionHandler->isFinished())
 		shutdownComplete(layout);
+	rankedSetupUpdate();
 	//TheLAN->update(); // this is handled in the lobby
 }
 

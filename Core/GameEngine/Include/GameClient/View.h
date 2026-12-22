@@ -133,6 +133,12 @@ public:
 	virtual Int getWidth() { return m_width; }
 	virtual void setHeight( Int height ) { m_height = height; }
 	virtual Int getHeight() { return m_height; }
+
+	// GeneralsX @feature ClaudeCode 22/11/2026 Height the camera frames the scene for. Normally the view height. When the
+	// view is drawn taller than that (the world is visible beside and behind the centred control bar on
+	// ultrawide displays), the extra rows extend the picture downwards without moving what the camera centres on.
+	virtual void setFramingHeight( Int height ) { m_framingHeight = height; }
+	Int getFramingHeight() const { return m_framingHeight > 0 ? m_framingHeight : m_height; }
 	virtual void setOrigin( Int x, Int y) { m_originX=x; m_originY=y;}				///< Sets location of top-left view corner on display
 	virtual void getOrigin( Int *x, Int *y) { *x=m_originX; *y=m_originY;}			///< Return location of top-left view corner on display
 
@@ -212,6 +218,10 @@ public:
 	virtual void setZoomToMax();
 	virtual void setZoomToDefault() { m_zoom  = 1.0f; } ///< Set zoom to default value
 	virtual void setOkToAdjustHeight( Bool val ) { m_okToAdjustHeight = val; }	///< Set this to adjust camera height
+	// Warpzone: touch camera: scale the camera's height above its pivot by factor at once (no
+	// smoothing), clamped to the zoom limits (the upper one times maxHeightScale); returns the
+	// factor really applied.
+	virtual Real scaleHeightAboveGroundNow( Real factor, Real maxHeightScale ) { return 1.0f; }
 
 	// TheSuperHackers @info Functions to call for user camera controls, not by the scripted camera.
 	Bool userSetPosition(const Coord3D &pos)             { return doUserAction(&View::setPosition, pos); }
@@ -230,6 +240,14 @@ public:
 	Bool userSetLocation(const ViewLocation *location)   { return doUserAction(&View::setLocation, location); }
 	Bool userSetCameraLock(ObjectID id)                  { return doUserAction(&View::setCameraLock, id); }
 	Bool userSetCameraLockDrawable(Drawable *drawable)   { return doUserAction(&View::setCameraLockDrawable, drawable); }
+	Real userScaleHeightAboveGroundNow(Real factor, Real maxHeightScale)
+	{
+		if (isUserControlLocked())
+			return 1.0f;
+		stopDoingScriptedCamera();
+		setUserControlled(true);
+		return scaleHeightAboveGroundNow(factor, maxHeightScale);
+	}
 
 	void lockUserControlUntilFrame(UnsignedInt frame) { m_userControlLockedUntilFrame = frame; } ///< Locks the user control over camera until the given frame is reached.
 
@@ -326,6 +344,7 @@ protected:
 
 	Coord3D m_pos;																							///< Pivot of the camera, in world coordinates
 	Int m_width, m_height;																			///< Dimensions of the view
+	Int m_framingHeight;																				///< Height the camera frames the scene for, 0 if it is the view height
 	Int m_originX, m_originY;																		///< Location of top/left view corner
 
 	Real m_angle;																								///< Angle at which view has been rotated about the Z axis. Expected normalized

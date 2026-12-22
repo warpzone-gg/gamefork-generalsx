@@ -1101,6 +1101,13 @@ GlobalData::GlobalData()
 	m_useAlternateMouse = FALSE;
 	// GeneralsX @bugfix Meeseeks 18/06/2026 Default to TRUE to allow right-click drag scrolling under alternate controls by default
 	m_useRightMouseScrollWithAlternateMouse = TRUE;
+	// GeneralsX @feature ClaudeCode 22/11/2026 Hor+ camera projection, opt-in (GeneralsX menu or Options.ini), horizontal fov capped at 70 degrees
+	m_ultrawideHorPlus = FALSE;
+	m_ultrawideMaxHorizontalFOV = 70.0f;
+	// GeneralsX @feature ClaudeCode 22/11/2026 Centred 16:9 UI layout on wider displays, opt-in (GeneralsX menu or Options.ini)
+	m_ultrawideUI = FALSE;
+	// Warpzone: control bar in its authored aspect (Options.ini NativeAspectHUD=no stretches it across the display)
+	m_nativeAspectHUD = TRUE;
 	m_clientRetaliationModeEnabled = TRUE; //On by default.
 	m_doubleClickAttackMove = FALSE;
 
@@ -1255,6 +1262,16 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	OptionPreferences optionPref;
 	TheWritableGlobalData->m_useAlternateMouse = optionPref.getAlternateMouseModeEnabled();
 	TheWritableGlobalData->m_useRightMouseScrollWithAlternateMouse = optionPref.getRightMouseScrollWithAlternateMouseEnabled();
+	TheWritableGlobalData->m_ultrawideHorPlus = optionPref.getUltrawideHorPlusEnabled();
+	TheWritableGlobalData->m_ultrawideMaxHorizontalFOV = optionPref.getUltrawideMaxHorizontalFOV();
+	// GeneralsX @bugfix ClaudeCode 22/11/2026 The UI layout rect must not change while layouts exist. A map.ini with a
+	// GameData block re-runs this parse as an override load; keep the value the running layouts were built with
+	// (the override copy inherits it) so a choice saved in the GeneralsX menu only applies after a restart.
+	if (ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES)
+	{
+		TheWritableGlobalData->m_ultrawideUI = optionPref.getUltrawideUIEnabled();
+		TheWritableGlobalData->m_nativeAspectHUD = optionPref.getNativeAspectHUDEnabled();
+	}
 	TheWritableGlobalData->m_clientRetaliationModeEnabled = optionPref.getRetaliationModeEnabled();
 	TheWritableGlobalData->m_doubleClickAttackMove = optionPref.getDoubleClickAttackMoveEnabled();
 	TheWritableGlobalData->m_jpegQuality = optionPref.getJpegQuality();

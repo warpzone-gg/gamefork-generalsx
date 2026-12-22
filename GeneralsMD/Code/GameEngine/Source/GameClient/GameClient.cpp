@@ -31,7 +31,10 @@
 #include <stdexcept>
 #include <cstdio>
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/WarpzoneServices.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/Gamepad.h"
+#include "GameClient/TouchTeams.h"
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Common/ActionManager.h"
@@ -44,6 +47,9 @@
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include <set>
+#include <string>
+#include "Common/PlayerTemplate.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
@@ -87,6 +93,7 @@
 #include "GameLogic/GhostObject.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ScriptEngine.h"		// For TheScriptEngine - jkmcd
+#include "Common/WarpzonePerf.h"
 
 #define DRAWABLE_HASH_SIZE	8192
 
@@ -545,6 +552,10 @@ void GameClient::update()
 			{
 				TheRecorder->loadQueuedReplay();
 			}
+			else
+			{
+				Warpzone::onShellReady();	// warp mode: resume the last game or start a skirmish
+			}
 		}
 	}
 
@@ -554,6 +565,12 @@ void GameClient::update()
 
 	// update animation 2d collection
 	TheAnim2DCollection->UPDATE();
+
+	// Warpzone: the gamepad queues mouse/keyboard events and commands for this frame
+	Gamepad::instance().update();
+
+	// Warpzone: control-group buttons for touch screens
+	TouchTeams::update();
 
 	// update the keyboard
 	if( TheKeyboard )
@@ -640,6 +657,7 @@ void GameClient::update()
 
 
 		// call the update for all client drawables
+		WZ_PERF("c.drawables");
 		const Real timeScale = TheFramePacer->getActualLogicTimeScaleOverFpsRatio();
 		Drawable* draw = firstDrawable();
 		while (draw)
@@ -704,11 +722,13 @@ void GameClient::update()
 
 	// update the terrain visuals
 	{
+		WZ_PERF("c.terrainVisual");
 		TheTerrainVisual->UPDATE();
 	}
 
 	// update display
 	{
+		WZ_PERF("c.display");
 		TheDisplay->UPDATE();
 	}
 
@@ -717,6 +737,7 @@ void GameClient::update()
 	// moves bone-attached particle systems to the current client bone transforms of their drawables.
 	if( !freezeTime && TheGameLogic->hasUpdated() )
 	{
+		WZ_PERF("c.particles");
 		TheParticleSystemManager->setLocalPlayerIndex(localPlayerIndex);
 		TheParticleSystemManager->UPDATE();
 	}
@@ -742,6 +763,7 @@ void GameClient::update()
 
 	{
 		// update the in game UI
+		WZ_PERF("c.inGameUI");
 		TheInGameUI->UPDATE();
 	}
 }
@@ -777,15 +799,28 @@ Bool GameClient::isMovieAbortRequested()
 	}
 
 	// TheSuperHackers @feature User can skip video by pressing ESC
+	// Warpzone: any released key, mouse button, touch tap or gamepad button skips it
 	if (TheKeyboard)
 	{
 		TheKeyboard->UPDATE();
-		KeyboardIO *io = TheKeyboard->findKey(KEY_ESC, KeyboardIO::STATUS_UNUSED);
-		if (io && BitIsSet(io->state, KEY_STATE_UP))
+		for (KeyboardIO *io = TheKeyboard->getFirstKey(); io->key != KEY_NONE; ++io)
 		{
-			io->setUsed();
-			return TRUE;
+			if (io->status == KeyboardIO::STATUS_UNUSED && BitIsSet(io->state, KEY_STATE_UP))
+			{
+				io->setUsed();
+				return TRUE;
+			}
 		}
+	}
+
+	if (TheMouse && TheMouse->pollButtonReleased())
+	{
+		return TRUE;
+	}
+
+	if (Gamepad::instance().pollButtonReleased())
+	{
+		return TRUE;
 	}
 
 	if (TheGameEngine && TheGameEngine->getQuitting())
@@ -1115,6 +1150,29 @@ void GameClient::preloadAssets( TimeOfDay timeOfDay )
 	//
 	AsciiString side;
 	const ThingTemplate *tTemplate;
+
+	// Warpzone: only the factions that play in this game (and their base sides). All twelve
+	// Zero Hour factions took ~300 MB, which a 4 GB phone pays for with swapping and stalls.
+	std::set<std::string> factionSides, playingSides;
+	for( Int i = 0; i < ThePlayerTemplateStore->getPlayerTemplateCount(); ++i )
+	{
+		const PlayerTemplate *pt = ThePlayerTemplateStore->getNthPlayerTemplate( i );
+		if( pt && pt->isPlayableSide() )
+		{
+			factionSides.insert( pt->getSide().str() );
+			factionSides.insert( pt->getBaseSide().str() );
+		}
+	}
+	for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+	{
+		const Player *player = ThePlayerList->getNthPlayer( i );
+		if( player )
+		{
+			playingSides.insert( player->getSide().str() );
+			playingSides.insert( player->getBaseSide().str() );
+		}
+	}
+
 	for( tTemplate = TheThingFactory->firstTemplate();
 			 tTemplate;
 			 tTemplate = tTemplate->friend_getNextTemplate() )
@@ -1123,6 +1181,13 @@ void GameClient::preloadAssets( TimeOfDay timeOfDay )
 		// if this isn't one of the objects that can be preloaded ignore it
 		if( tTemplate->isKindOf( KINDOF_PRELOAD ) == FALSE && !TheGlobalData->m_preloadEverything )
 			continue;
+
+		if( !TheGlobalData->m_preloadEverything )
+		{
+			const std::string owner = tTemplate->getDefaultOwningSide().str();
+			if( factionSides.count( owner ) && !playingSides.count( owner ) )
+				continue;
+		}
 
 		// create the drawable and do the preloading
 		draw = TheThingFactory->newDrawable( tTemplate );

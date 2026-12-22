@@ -331,8 +331,21 @@ void XferSave::xferUnicodeString( UnicodeString *unicodeStringData )
 	xferUnsignedByte( &len );
 
 	// save string data
+#ifdef _WIN32
 	if( len > 0 )
 		xferUser( (void *)unicodeStringData->str(), sizeof( WideChar ) * len );
+#else
+	// Warpzone: UTF-16 like the Windows builds (wchar_t has 4 bytes here), so saves move
+	// between Linux and Windows
+	if( len > 0 )
+	{
+		UnsignedShort units[ 256 ];
+		const WideChar *s = unicodeStringData->str();
+		for( Int i = 0; i < len; ++i )
+			units[ i ] = ( (UnsignedInt)s[ i ] > 0xFFFF ) ? (UnsignedShort)'?' : (UnsignedShort)s[ i ];
+		xferUser( units, 2 * len );
+	}
+#endif
 
 }
 

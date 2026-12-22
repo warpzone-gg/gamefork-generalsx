@@ -61,7 +61,8 @@ public:
 	virtual Bool hasBeenDefeated(Player *player) = 0;							///< has a specific player and his allies lost?
 	virtual Bool hasSinglePlayerBeenDefeated(Player *player) = 0;	///< has a specific player lost?
 
-	virtual void cachePlayerPtrs() = 0;											///< players have been created - cache the ones of interest
+	virtual void cachePlayerPtrs() = 0;
+	virtual void localPlayerChanged() = 0;										///< Warpzone: the local player changed during the game (resume from a replay)											///< players have been created - cache the ones of interest
 
 	virtual Bool isLocalAlliedVictory() = 0;								///< convenience function
 	virtual Bool isLocalAlliedDefeat() = 0;									///< convenience function

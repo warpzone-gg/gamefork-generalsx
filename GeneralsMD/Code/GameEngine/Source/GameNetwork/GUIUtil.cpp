@@ -27,6 +27,10 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/WarpzoneText.h"
+
+#include "Common/BotElo.h"
+#include "Common/WarpzoneVanilla.h"
 #include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/NetworkDefs.h"
 #include "GameClient/GameWindowManager.h"
@@ -319,6 +323,16 @@ void PopulateTeamComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGa
 		newIndex = GadgetComboBoxAddEntry(comboArray[comboBox], teamName, def->getColor());
 		GadgetComboBoxSetItemData(comboArray[comboBox], newIndex, (void *)c);
 	}
+	// Warpzone archon mode (LAN): "Archon N" = team N, and its humans share one army.
+	if (myGame && myGame != (GameInfo *)TheSkirmishGameInfo && !WarpzoneVanilla::active())
+	{
+		for (Int c=0; c<numTeams; ++c)
+		{
+			UnicodeString archonName = WarpzoneText::get("cnc-archon-team", L"Archon { $team }", WarpzoneText::Arg("team", c + 1));
+			newIndex = GadgetComboBoxAddEntry(comboArray[comboBox], archonName, def->getColor());
+			GadgetComboBoxSetItemData(comboArray[comboBox], newIndex, (void *)(intptr_t)(GameSlot::ARCHON_TEAM_BASE + c));
+		}
+	}
 	GadgetComboBoxSetSelectedPos(comboArray[comboBox], 0);
 }
 
@@ -464,7 +478,16 @@ void UpdateSlotList( GameInfo *myGame, GameWindow *comboPlayer[],
 				  buttonAccept[i]->winHide(TRUE);
 
 				// GeneralsX @refactor fbraz3 25/08/2026 Support host migration and AI slot names
-				GadgetComboBoxSetText(comboPlayer[i], slot->getName());
+				// Warpzone: a stock AI level shows its Elo (Common/BotElo.h), as in its drop-down entry
+				UnicodeString shown = slot->getName();
+				if (slot->isAI() && botEloForSlotState(slot->getState()) > 0 && !WarpzoneVanilla::active())
+				{
+					GameSlot stock;
+					stock.setState(slot->getState());
+					if (shown.compare(stock.getName()) == 0)
+						shown.format(L"%s (%d)", stock.getName().str(), botEloForSlotState(slot->getState()));
+				}
+				GadgetComboBoxSetText(comboPlayer[i], shown);
 			}
 			if (myGame->getLocalSlotNum() == i)
 			{
@@ -503,7 +526,7 @@ void UpdateSlotList( GameInfo *myGame, GameWindow *comboPlayer[],
 				for (idx=0; idx<max; ++idx)
 				{
 					Int team = (Int)(intptr_t)GadgetComboBoxGetItemData(comboTeam[i], idx);
-					if (team == slot->getTeamNumber())
+					if (team == slot->getTeamSetting())
 					{
 						GadgetComboBoxSetSelectedPos(comboTeam[i], idx, TRUE);
 						break;
