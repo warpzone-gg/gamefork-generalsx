@@ -1,6 +1,6 @@
 <!-- Screenshots: real gameplay, taken from the player's own game files. -->
 <p align="center">
-  <img src="docs/warpzone/skirmish.jpg" alt="A Zero Hour skirmish" width="100%">
+  <img src="docs/warpzone/main-menu.jpg" alt="Zero Hour main menu with the Warpzone additions (Warp, Generals, Split screen)" width="100%">
 </p>
 
 # C&C Generals – Zero Hour on Warpzone
@@ -25,8 +25,7 @@ Generals, on Linux, Windows, macOS and Android.
 > trademarks of Electronic Arts Inc. Report problems with this fork here, not upstream.
 
 <p align="center">
-  <img src="docs/warpzone/main-menu.jpg" alt="Main menu" width="49%">
-  <img src="docs/warpzone/base.jpg" alt="A base in a skirmish" width="49%">
+  <img src="docs/warpzone/skirmish.jpg" alt="A GLA command center at the start of a skirmish" width="100%">
 </p>
 
 ## Play

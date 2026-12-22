@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref_type == 'tag' && github.ref || github.run_id }}
 
 env:
   # libwarpzone and wz come from this release of github.com/warpzone-gg/warpzone.
