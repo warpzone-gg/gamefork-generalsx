@@ -9,7 +9,7 @@ cd "$root"
 WZ_VERSION="${WZ_VERSION:?}"
 VCPKG_COMMIT=6fdd23fa0a9479a9f9a1c48178696f60cf39255d
 LLVM_VERSION=20.1.8
-XWIN_VERSION=0.6.5
+XWIN_VERSION=0.10.0
 mkdir -p .toolchain/bin .state/libwarpzone .state/dl
 
 # cmake 3.31 and meson in a venv (the build scripts find them on PATH)
@@ -57,6 +57,8 @@ windows)
 		--crt-version 14.44.17.14 --sdk-version 10.0.26100 --cache-dir .state/xwin-cache \
 		splat --use-winsysroot-style --preserve-ms-arch-notation --output .toolchain/msvc
 	rm -rf .state/xwin-cache
+	mkdir -p .toolchain/msvc/VC/Auxiliary/Build
+	echo 14.44.17.14 > .toolchain/msvc/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt
 	# midl.exe stand-in (scripts/warpzone/midl.exe): widl with mingw-w64's IDL files
 	ln -sf "$(command -v i686-w64-mingw32-widl)" .toolchain/bin/i686-w64-mingw32-widl
 	ln -sf ../../scripts/warpzone/midl.exe .toolchain/bin/midl.exe
@@ -66,7 +68,7 @@ android)
 	wz_get aarch64-linux-android tar.gz
 	# NDK r27c, SDK and JDK 17 of the runner, Gradle 8.10.2, where env.sh looks for them
 	sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-	yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+	{ yes || :; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "platforms;android-34" "build-tools;34.0.0" > /dev/null
 	mkdir -p .toolchain/android
 	ln -sfn "$sdk/ndk/27.2.12479018" .toolchain/android/android-ndk-r27c
 	ln -sfn "$sdk" .toolchain/android/sdk
