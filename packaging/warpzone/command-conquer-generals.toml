@@ -4,11 +4,12 @@
 # The base game Generals is in the same entry (no second entry):
 # GENERALS in Zero Hour's main menu starts it, ZERO HOUR in its menu goes back.
 id = "command-conquer-generals"
-name = "Command & Conquer: Generals - Zero Hour"
+name = "GeneralsX"
+plays = "Command & Conquer: Generals - Zero Hour"
 steamgriddb = 5249925
 tagline = "Zero Hour rebuilt on GeneralsX, played from your own copy"
 description = """
-Command & Conquer: Generals - Zero Hour and the original Generals on GeneralsX: the original engine, continued by TheSuperHackers and ported to Linux, macOS and Windows by the GeneralsX project, built for Warpzone.
+GeneralsX plays Command & Conquer: Generals - Zero Hour and the original Generals: the original engine, continued by TheSuperHackers and ported to Linux, macOS and Windows by the GeneralsX project, built for Warpzone.
 
 You need your own copy of the game; no game data is included.
 

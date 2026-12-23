@@ -336,6 +336,10 @@ jobs:
           curl -fsSL -o SHA256SUMS-wz "$base/SHA256SUMS"
           echo "$(grep " wz-$WZ_VERSION-x86_64-unknown-linux-musl\$" SHA256SUMS-wz | cut -d' ' -f1)  wz" | sha256sum -c -
           chmod +x wz
+          # wz before 0.3.83 refuses the descriptor key `plays`: leave it out there.
+          if [ "$(printf '%s\n' "$WZ_VERSION" 0.3.83 | sort -V | head -n1)" != 0.3.83 ]; then
+            sed -i '/^plays = /d' packaging/warpzone/command-conquer-generals.toml
+          fi
           ./wz publish "$GAME_ID" "$VERSION" --prerelease --notes notes.md \
             --descriptor packaging/warpzone/command-conquer-generals.toml dist/cnc-generals-"$VERSION"-*
           curl -fsS -o /dev/null "$WARPZONE_SERVER/api/v1/games/$GAME_ID/releases/$VERSION"
